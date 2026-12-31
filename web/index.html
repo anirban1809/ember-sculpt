@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ember Model</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header id="menu-bar">
+    <nav id="menus" aria-label="Menu"></nav>
+    <div id="document-title"><strong id="document-name"></strong> <span id="save-status"></span></div>
+    <div></div>
+  </header>
+
+  <div id="tool-bar">
+    <nav id="workspace-tabs" aria-label="Workspace"></nav>
+    <div id="workspace-options"></div>
+    <div id="common-options"></div>
+  </div>
+
+  <main>
+    <aside id="left-panel" aria-label="Tools"></aside>
+    <section id="viewport" aria-label="Model view">
+      <canvas id="canvas" tabindex="0" aria-label="3D view of the model"></canvas>
+      <div id="view-labels"></div>
+      <div id="split-line" role="separator" aria-orientation="vertical" aria-label="Line between the original and projected faces" tabindex="0" hidden></div>
+      <div id="original-label" class="split-label" hidden></div>
+      <div id="projected-label" class="split-label" hidden></div>
+      <div id="shading-choice"></div>
+      <button id="side-views-button" type="button" class="button"></button>
+      <div id="navigation-ball" role="img" aria-label="Direction of the axes. The View menu has the same views."></div>
+      <div id="drag-readout" hidden></div>
+      <div id="empty-note" hidden></div>
+      <div id="message" role="status" hidden></div>
+    </section>
+    <aside id="right-panel" aria-label="Settings"></aside>
+  </main>
+
+  <footer id="status-bar">
+    <span id="status-help"></span>
+    <span id="status-facts"></span>
+  </footer>
+
+  <input id="file-picker" type="file" hidden>
+  <dialog id="controls-dialog">
+    <h2>Controls</h2>
+    <dl id="controls-list"></dl>
+    <form method="dialog"><button class="button">Close</button></form>
+  </dialog>
+  <dialog id="shortcuts-dialog">
+    <h2>Keyboard shortcuts</h2>
+    <p class="note">Click a shortcut, then press the new keys. Press Escape to keep the old ones.</p>
+    <div id="shortcuts-list"></div>
+    <form method="dialog" class="dialog-buttons">
+      <button id="reset-shortcuts" type="button" class="button">Reset all</button>
+      <button class="button is-main">Done</button>
+    </form>
+  </dialog>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

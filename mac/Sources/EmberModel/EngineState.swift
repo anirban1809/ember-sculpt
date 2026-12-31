@@ -1,0 +1,103 @@
+// What the engine says about itself after every change. The names match the
+// ones written by engine/src/state.rs.
+
+struct EngineState: Decodable {
+    var documentName: String
+    var message: String
+    var changeCount: Int
+    var editCount: Int
+    var workspace: Workspace
+    var tool: String
+    var colorBy: String
+    var compare: String
+    /// "global" or "local": what the gizmo lines up with.
+    var axes: String
+    /// What a gizmo drag has done so far. Empty when there is none.
+    var dragDescription: String
+    var isSelectingFaces: Bool
+    var selectedFaceCount: Int
+    var canUndo: Bool
+    var canRedo: Bool
+    var history: [String]
+    var activePart: Int
+    var parts: [Part]
+    var brush: Brush
+    // Only there in the Topology workspace.
+    var cage: Cage?
+    var newCage: Cage?
+    // Only there in the UV Layout workspace, once the part is unwrapped.
+    var uv: UvLayout?
+
+    var activePartDetails: Part? {
+        if parts.indices.contains(activePart) {
+            return parts[activePart]
+        }
+        return nil
+    }
+
+    var hasParts: Bool {
+        return !parts.isEmpty
+    }
+
+    var hasSelectedFaces: Bool {
+        return selectedFaceCount > 0
+    }
+}
+
+enum Workspace: String, Decodable, CaseIterable {
+    case model
+    case sculpt
+    case topology
+    case uv
+
+    var label: String {
+        switch self {
+        case .model: return "Model"
+        case .sculpt: return "Sculpt"
+        case .topology: return "Topology"
+        case .uv: return "UV Layout"
+        }
+    }
+}
+
+struct Part: Decodable, Identifiable {
+    var id: Int
+    var name: String
+    var isVisible: Bool
+    var faces: Int
+    var points: Int
+    var position: [Double]
+    var rotation: [Double]
+    var scale: [Double]
+}
+
+struct Brush: Decodable {
+    var type: String
+    var size: Double
+    var strength: Double
+    var hardness: Double
+    var smoothing: Double
+    var isCarving: Bool
+    var isMirrored: Bool
+}
+
+struct Cage: Decodable {
+    var faces: Int
+    var fourSided: Int
+    var averageQuality: Double
+    var qualityBars: [Int]
+}
+
+struct UvLayout: Decodable {
+    var islands: [Island]
+    var usedShare: Double
+    var averageStretch: Double
+    var seamEdges: Int
+    // -1 when no island is selected.
+    var selectedIsland: Int
+}
+
+struct Island: Decodable {
+    var faces: Int
+    var color: [Double]
+}

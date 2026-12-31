@@ -1,0 +1,18 @@
+[package]
+name = "ember-engine"
+version = "0.1.0"
+edition = "2021"
+description = "The shared modelling engine behind the Ember Model Mac app and web app"
+
+[lib]
+name = "ember_engine"
+# staticlib: linked into the SwiftUI Mac app.
+# cdylib: becomes the .wasm file for the web app.
+# rlib: lets the tests in the tests folder use the engine.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
