@@ -112,8 +112,10 @@ pub fn describe(app: &App) -> String {
     let history = app.history.recent_names(HISTORY_ROWS).into_iter().map(quoted).collect();
     json.add("history", &list(history));
     json.add("activePart", &app.document.active_part.to_string());
+    json.add("isPartSelected", &app.is_part_selected.to_string());
     json.add("parts", &describe_parts(app));
     json.add("brush", &describe_brush(app));
+    json.add("grid", &describe_grid(app));
 
     if app.workspace == Workspace::Topology {
         if let Some(part) = app.document.active() {
@@ -148,6 +150,16 @@ fn describe_parts(app: &App) -> String {
         parts.push(json.finish());
     }
     list(parts)
+}
+
+fn describe_grid(app: &App) -> String {
+    let grid = &app.grid;
+    let mut json = JsonObject::new();
+    json.add_text("unit", grid.unit.name());
+    json.add("spacing", &grid.spacing.to_string());
+    json.add("linesEachSide", &grid.lines_each_side.to_string());
+    json.add("isInfinite", &grid.is_infinite.to_string());
+    json.finish()
 }
 
 fn describe_brush(app: &App) -> String {

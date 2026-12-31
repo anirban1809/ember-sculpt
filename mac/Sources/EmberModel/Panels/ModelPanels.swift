@@ -161,6 +161,7 @@ struct ModelSettings: View {
             }
         }
         DisplaySection(model: model)
+        GridSection(model: model)
         HistorySection(model: model)
     }
 

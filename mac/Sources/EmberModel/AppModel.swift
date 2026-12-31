@@ -22,7 +22,7 @@ enum Shading: Int32, CaseIterable {
 /// Choices that only affect this window, so the engine doesn't know them.
 struct ScreenSettings {
     var shading = Shading.lit
-    var showsWires = true
+    var showsWires = false
     var showsChecker = true
     var showsUvChecker = false
     var showsSeams = true
@@ -61,6 +61,10 @@ final class AppModel: ObservableObject {
     private var savedEditCount = 0
     private var messageTimer: Timer?
 
+    /// The ending new documents are saved with.
+    private static let documentEnding = "siri"
+    /// Endings that hold a document. Older documents were saved as .ember.
+    private static let documentEndings = [documentEnding, "ember"]
     private static let recentFilesKey = "recentFiles"
     private static let hidesSideViewsKey = "hidesSideViews"
     private static let mostRecentFiles = 10
@@ -95,8 +99,8 @@ final class AppModel: ObservableObject {
     }
 
     private func chooseDisplayForWorkspace() {
-        // Wires help when building faces, but hide the shape while sculpting.
-        settings.showsWires = state.workspace == .model || state.workspace == .topology
+        // Wires help when rebuilding faces, but hide the shape elsewhere.
+        settings.showsWires = state.workspace == .topology
         settings.shading = state.workspace == .model ? .lit : .clay
     }
 
@@ -194,7 +198,7 @@ final class AppModel: ObservableObject {
     }
 
     func openFile() {
-        if mayLoseChanges(), let address = chooseFile(ending: "ember") {
+        if mayLoseChanges(), let address = chooseFile(endings: AppModel.documentEndings) {
             openDocument(address)
         }
     }
@@ -214,13 +218,13 @@ final class AppModel: ObservableObject {
     }
 
     func append() {
-        if let address = chooseFile(ending: "ember") {
+        if let address = chooseFile(endings: AppModel.documentEndings) {
             load(address, format: .ember, isAppend: true)
         }
     }
 
     func importObj() {
-        if let address = chooseFile(ending: "obj") {
+        if let address = chooseFile(endings: ["obj"]) {
             load(address, format: .obj, isAppend: true)
         }
     }
@@ -235,7 +239,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func saveAs() -> Bool {
-        guard let address = chooseNewFile(ending: "ember", title: "Save As") else {
+        guard let address = chooseNewFile(ending: AppModel.documentEnding, title: "Save As") else {
             return false
         }
         engine.run("name \(address.deletingPathExtension().lastPathComponent)")
@@ -243,7 +247,7 @@ final class AppModel: ObservableObject {
     }
 
     func saveCopy() {
-        if let address = chooseNewFile(ending: "ember", title: "Save Copy") {
+        if let address = chooseNewFile(ending: AppModel.documentEnding, title: "Save Copy") {
             write(to: address, format: .ember)
         }
     }
@@ -300,10 +304,11 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(recentFiles.map(\.path), forKey: AppModel.recentFilesKey)
     }
 
-    private func chooseFile(ending: String) -> URL? {
+    private func chooseFile(endings: [String]) -> URL? {
         let panel = NSOpenPanel()
-        if let type = UTType(filenameExtension: ending) {
-            panel.allowedContentTypes = [type]
+        let types = endings.compactMap { UTType(filenameExtension: $0) }
+        if !types.isEmpty {
+            panel.allowedContentTypes = types
         }
         return panel.runModal() == .OK ? panel.url : nil
     }

@@ -307,23 +307,6 @@ pub fn add_line(points: &mut Vec<f32>, from: Vec3, to: Vec3, color: [f32; 3]) {
     }
 }
 
-/// The floor under the model, with a red X line and a green Y line.
-pub fn floor_lines(height: f32) -> Vec<f32> {
-    const HALF_SIZE: i32 = 10;
-    const STEP: f32 = 0.5;
-    const FAINT: [f32; 3] = [0.33, 0.335, 0.345];
-    let mut points = Vec::new();
-    let reach = HALF_SIZE as f32 * STEP;
-    for line in -HALF_SIZE..=HALF_SIZE {
-        let offset = line as f32 * STEP;
-        let along_y = if line == 0 { [0.30, 0.52, 0.26] } else { FAINT };
-        let along_x = if line == 0 { [0.62, 0.24, 0.22] } else { FAINT };
-        add_line(&mut points, vec3(offset, -reach, height), vec3(offset, reach, height), along_y);
-        add_line(&mut points, vec3(-reach, offset, height), vec3(reach, offset, height), along_x);
-    }
-    points
-}
-
 /// A circle lying on the surface, showing the size of the brush.
 pub fn add_circle(points: &mut Vec<f32>, center: Vec3, normal: Vec3, radius: f32, color: [f32; 3]) {
     const STEPS: usize = 64;

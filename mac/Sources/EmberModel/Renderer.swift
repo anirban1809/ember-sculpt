@@ -23,6 +23,8 @@ struct DrawingOptions {
     var changeCount: Int
     /// How far across the main view the split line is, from 0 to 1.
     var splitShare: Double
+    /// The index of the part to highlight as selected, or nil for none.
+    var selectedPart: Int?
 }
 
 /// Draws the model with Metal, the graphics system built into macOS.
@@ -36,6 +38,12 @@ final class Renderer {
     private static let bytesPerIndex = 4
     private static let background = SIMD4<Float>(0.262, 0.266, 0.277, 1)
     private static let uvBackground = SIMD4<Float>(0.125, 0.129, 0.137, 1)
+    /// Light sky blue (#87CEFA), for whatever is selected.
+    private static let selectionColor = SIMD3<Float>(0.53, 0.81, 0.98)
+    /// The selected part gets a light wash, so its own colours still show.
+    private static let selectedPartColor = SIMD4<Float>(selectionColor, 0.25)
+    private static let selectedFacesColor = SIMD4<Float>(selectionColor, 0.55)
+    private static let selectedIslandColor = SIMD4<Float>(selectionColor, 0.45)
 
     /// The graphics card's copy of one item.
     private final class StoredItem {
@@ -237,7 +245,8 @@ final class Renderer {
         base.eye = SIMD4<Float>(engine.readViewEye(view: view), 1)
 
         if isMainView {
-            drawLines(encoder, floorItem, base, fadeDistance: 5, depth: lineDepth)
+            // The engine fades the floor out toward its edge, point by point.
+            drawLines(encoder, floorItem, base, fadeDistance: 0, depth: lineDepth)
         }
         for item in items {
             guard item.side != .hidden, let stored = storedItems[item.id] else {
@@ -263,7 +272,12 @@ final class Renderer {
             if options.showsSeams && item.isActive {
                 drawIndexed(encoder, stored, .seams, base, SIMD4<Float>(0.95, 0.36, 0.32, 1), lineDepth)
             }
-            drawIndexed(encoder, stored, .highlight, base, SIMD4<Float>(0.24, 0.56, 0.92, 0.55), lineDepth)
+            if stored.indexes[.highlight] != nil {
+                drawIndexed(encoder, stored, .highlight, base, Renderer.selectedFacesColor, lineDepth)
+            } else if item.index == options.selectedPart {
+                // Selected faces already show which part is selected.
+                drawIndexed(encoder, stored, .triangles, base, Renderer.selectedPartColor, lineDepth)
+            }
         }
         limitToSide(encoder, box, .both, splitShare: options.splitShare)
         if isMainView {
@@ -306,7 +320,7 @@ final class Renderer {
         surface.isFlat = 1
         surface.showsChecker = options.showsUvChecker ? 1 : 0
         drawSurface(encoder, uvItem, surface, isDepthOnly: false, depth: noDepth)
-        drawIndexed(encoder, uvItem, .highlight, base, SIMD4<Float>(0.24, 0.62, 1.0, 0.45), noDepth)
+        drawIndexed(encoder, uvItem, .highlight, base, Renderer.selectedIslandColor, noDepth)
         drawIndexed(encoder, uvItem, .lines, base, SIMD4<Float>(0.05, 0.07, 0.10, 0.45), noDepth)
         drawIndexed(encoder, uvItem, .seams, base, SIMD4<Float>(0.88, 0.93, 0.98, 0.9), noDepth)
     }
@@ -335,7 +349,8 @@ final class Renderer {
         encoder.setRenderPipelineState(linePipeline)
         encoder.setDepthStencilState(depth)
         use(settings, encoder)
-        drawIndexes(encoder, stored, list, list == .highlight ? .triangle : .line)
+        let drawsTriangles = list == .highlight || list == .triangles
+        drawIndexes(encoder, stored, list, drawsTriangles ? .triangle : .line)
     }
 
     private func drawIndexes(

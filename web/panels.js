@@ -1,8 +1,8 @@
 // The tools and settings shown for each workspace.
 
 import {
-  button, check, clearControls, element, facts, formatCount, formatPercent, group, numberRow, onRefresh, section,
-  segments, slider,
+  button, check, clearControls, element, facts, formatCount, formatPercent, group, numberField, numberRow, onRefresh,
+  section, segments, slider,
 } from "./controls.js";
 import { withShortcut } from "./shortcuts.js";
 
@@ -11,6 +11,10 @@ const BRUSHES = [
 ];
 
 const SHAPES = ["box", "sphere", "cylinder", "cone", "torus", "plane"];
+
+// The units the floor grid can be measured in. The names match engine/src/grid.rs.
+const GRID_UNITS = ["mm", "cm", "m", "in", "ft"];
+const MOST_GRID_LINES_EACH_SIDE = 100;
 
 function withCapital(word) {
   return word[0].toUpperCase() + word.slice(1);
@@ -131,6 +135,7 @@ function buildModelPanels(left, right, options, actions) {
     transformSection(run),
     section("Part", group("grid-two", meshTool("Duplicate", "part duplicate"), meshTool("Delete", "part delete"))),
     displaySection(actions),
+    gridSection(actions.run),
     historySection(),
   );
 
@@ -232,6 +237,7 @@ function buildSculptPanels(left, right, options, actions) {
       button("Subdivide", () => run("mesh subdivide"), { isEnabled: hasPart }),
     )),
     displaySection(actions),
+    gridSection(actions.run),
     historySection(),
   );
 }
@@ -303,6 +309,7 @@ function buildTopologyPanels(left, right, options, actions) {
       return rows;
     })),
     displaySection(actions),
+    gridSection(actions.run),
     historySection(),
   );
 }
@@ -440,6 +447,32 @@ function displaySection(actions) {
     group("grid-two",
       button("Show all", () => run("view frame")),
       button("Show active", () => run("view focus"), { isEnabled: hasPart })),
+  ));
+}
+
+// The floor grid: how far it reaches, and how far apart its lines are.
+function gridSection(run) {
+  const size = slider({
+    label: "Grid size",
+    lowest: 1,
+    highest: MOST_GRID_LINES_EACH_SIDE,
+    step: 1,
+    read: (state) => state.grid.linesEachSide,
+    change: (value) => run(`grid size ${value}`),
+    format: (value) => `${value} each side`,
+  });
+  // An infinite grid has no size.
+  onRefresh((state) => {
+    size.hidden = state.grid.isInfinite;
+  });
+  return section("Grid", group(
+    "stack",
+    check("Infinite grid", (state) => state.grid.isInfinite, (value) => run(`grid infinite ${value ? 1 : 0}`)),
+    size,
+    segments("Grid unit", GRID_UNITS.map((unit) => [unit, unit]), (state) => state.grid.unit,
+      (unit) => run(`grid unit ${unit}`)),
+    numberField("Spacing", (state) => state.grid.spacing, (value) => run(`grid spacing ${value}`),
+      (state) => state.grid.unit),
   ));
 }
 

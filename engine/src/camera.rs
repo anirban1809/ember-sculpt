@@ -190,14 +190,18 @@ impl Camera {
         self.distance = (radius * ROOM_AROUND / half_height_at_one(WIDE_ASPECT)).max(0.1);
     }
 
+    /// How far from the eye the main view still draws things.
+    pub fn far_distance(&self) -> f32 {
+        self.distance * 4.0 + 60.0
+    }
+
     /// The matrix that places the scene on screen.
     /// `depth_starts_at_zero` is true for Metal and false for WebGL, because
     /// the two measure depth in different ranges.
     pub fn view_matrix(&self, view: u32, aspect: f32, depth_starts_at_zero: bool, low: Vec3, high: Vec3) -> Matrix {
         if view == VIEW_MAIN {
             let near = (self.distance * 0.02).max(0.005);
-            let far = self.distance * 4.0 + 60.0;
-            let projection = perspective(aspect, near, far, depth_starts_at_zero);
+            let projection = perspective(aspect, near, self.far_distance(), depth_starts_at_zero);
             return projection.multiply(&look_from(self.eye(), &self.directions()));
         }
 

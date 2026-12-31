@@ -20,8 +20,11 @@ struct EngineState: Decodable {
     var canRedo: Bool
     var history: [String]
     var activePart: Int
+    /// True once the user has picked the active part, so it shows as selected.
+    var isPartSelected: Bool
     var parts: [Part]
     var brush: Brush
+    var grid: FloorGrid
     // Only there in the Topology workspace.
     var cage: Cage?
     var newCage: Cage?
@@ -69,6 +72,16 @@ struct Part: Decodable, Identifiable {
     var position: [Double]
     var rotation: [Double]
     var scale: [Double]
+}
+
+/// The grid on the floor. See engine/src/grid.rs.
+struct FloorGrid: Decodable {
+    /// "mm", "cm", "m", "in" or "ft".
+    var unit: String
+    /// The gap between lines, in `unit`.
+    var spacing: Double
+    var linesEachSide: Int
+    var isInfinite: Bool
 }
 
 struct Brush: Decodable {

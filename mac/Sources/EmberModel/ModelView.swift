@@ -105,7 +105,9 @@ final class DrawingView: MTKView {
             showsUvChecker: settings.showsUvChecker,
             showsSeams: isUvWorkspace && settings.showsSeams,
             changeCount: state.changeCount,
-            splitShare: settings.splitShare
+            splitShare: settings.splitShare,
+            // Parts are only picked in the Model workspace. The others work on the active part.
+            selectedPart: state.workspace == .model && state.hasParts && state.isPartSelected ? state.activePart : nil
         )
         let pixelsPerPoint = drawableSize.width / max(bounds.width, 1)
         renderer?.draw(in: self, regions: readRegions(), options: options, scale: pixelsPerPoint)

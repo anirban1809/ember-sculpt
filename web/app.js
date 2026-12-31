@@ -21,6 +21,10 @@ const NARROWEST_WITH_SIDE_VIEWS = 760;
 const MESSAGE_SECONDS = 5;
 const SIDE_VIEWS_KEY = "ember-model-shows-side-views";
 const NAVIGATION_BALL_WIDTH = 92;
+// The ending downloaded documents get.
+const DOCUMENT_ENDING = ".siri";
+// Endings the file picker offers for documents. Older documents were saved as .ember.
+const DOCUMENT_ENDINGS = `${DOCUMENT_ENDING},.ember`;
 
 
 const canvas = document.getElementById("canvas");
@@ -38,7 +42,7 @@ let dragRegion = null;
 // Choices that only affect this screen, so the engine doesn't know them.
 const settings = {
   shading: "lit",
-  showsWires: true,
+  showsWires: false,
   showsChecker: true,
   showsUvChecker: false,
   showsSeams: true,
@@ -121,8 +125,8 @@ function readStatusHelp() {
 }
 
 function showWorkspace() {
-  // Wires help when building faces, but hide the shape while sculpting.
-  settings.showsWires = state.workspace === "model" || state.workspace === "topology";
+  // Wires help when rebuilding faces, but hide the shape elsewhere.
+  settings.showsWires = state.workspace === "topology";
   settings.shading = state.workspace === "model" ? "lit" : "clay";
   buildPanels(state.workspace, { run, settings, changeSetting, exportObj });
   buildShadingChoice();
@@ -213,7 +217,7 @@ function newDocument() {
 
 function openFile() {
   if (mayLoseChanges()) {
-    pickFile(".ember", (name, text) => openText(text, FORMATS.ember, withoutEnding(name)));
+    pickFile(DOCUMENT_ENDINGS, (name, text) => openText(text, FORMATS.ember, withoutEnding(name)));
   }
 }
 
@@ -245,7 +249,7 @@ async function saveAs() {
 }
 
 function saveCopy() {
-  download(`${state.documentName}.ember`, engine.write(FORMATS.ember));
+  download(`${state.documentName}${DOCUMENT_ENDING}`, engine.write(FORMATS.ember));
 }
 
 function exportObj() {
@@ -267,7 +271,7 @@ async function readFileRows() {
     { label: "Save Copy...", action: saveCopy },
     "line",
     { label: "Link..." },
-    { label: "Append...", action: () => pickFile(".ember", (name, text) => appendText(text, FORMATS.ember)) },
+    { label: "Append...", action: () => pickFile(DOCUMENT_ENDINGS, (name, text) => appendText(text, FORMATS.ember)) },
     "line",
     { label: "Project" },
     "line",
@@ -565,6 +569,8 @@ function drawWhenNeeded(time) {
       showsSeams: isUvWorkspace && settings.showsSeams,
       changeCount: state.changeCount,
       splitShare: settings.splitShare,
+      // Parts are only picked in the Model workspace. The others work on the active part.
+      selectedPart: state.workspace === "model" && state.parts.length > 0 && state.isPartSelected ? state.activePart : -1,
     });
   }
   requestAnimationFrame(drawWhenNeeded);

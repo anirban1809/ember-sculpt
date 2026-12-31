@@ -7,6 +7,12 @@ const NUMBERS_PER_POINT = 12;
 const BYTES_PER_NUMBER = 4;
 const BACKGROUND = [0.262, 0.266, 0.277];
 const UV_BACKGROUND = [0.125, 0.129, 0.137];
+// Light sky blue (#87CEFA), for whatever is selected.
+const SELECTION_COLOR = [0.53, 0.81, 0.98];
+// The selected part gets a light wash, so its own colours still show.
+const SELECTED_PART_COLOR = [...SELECTION_COLOR, 0.25];
+const SELECTED_FACES_COLOR = [...SELECTION_COLOR, 0.55];
+const SELECTED_ISLAND_COLOR = [...SELECTION_COLOR, 0.45];
 
 export const SHADING = { wire: 0, solid: 1, clay: 2, lit: 3 };
 
@@ -318,7 +324,8 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST);
 
     if (isMainView) {
-      this.drawLines(this.floorItem, matrix, { fadeDistance: 5 });
+      // The engine fades the floor out toward its edge, point by point.
+      this.drawLines(this.floorItem, matrix, {});
     }
     for (const item of items) {
       if (item.side === SIDES.hidden) {
@@ -346,7 +353,10 @@ export class Renderer {
         this.drawIndexed(stored, "seams", matrix, [0.95, 0.36, 0.32, 1]);
       }
       if (stored.indexCounts.highlight > 0) {
-        this.drawIndexed(stored, "highlight", matrix, [0.24, 0.56, 0.92, 0.55]);
+        this.drawIndexed(stored, "highlight", matrix, SELECTED_FACES_COLOR);
+      } else if (item.index === options.selectedPart) {
+        // Selected faces already show which part is selected.
+        this.drawIndexed(stored, "triangles", matrix, SELECTED_PART_COLOR);
       }
     }
     this.limitToSide(box, SIDES.both, options.splitShare);
@@ -391,7 +401,7 @@ export class Renderer {
       showsChecker: options.showsUvChecker,
       isFlat: true,
     });
-    this.drawIndexed(this.uvItem, "highlight", matrix, [0.24, 0.62, 1.0, 0.45]);
+    this.drawIndexed(this.uvItem, "highlight", matrix, SELECTED_ISLAND_COLOR);
     this.drawIndexed(this.uvItem, "lines", matrix, [0.05, 0.07, 0.10, 0.45]);
     this.drawIndexed(this.uvItem, "seams", matrix, [0.88, 0.93, 0.98, 0.9]);
   }
@@ -424,8 +434,8 @@ export class Renderer {
     gl.uniformMatrix4fv(uniforms.viewMatrix, false, matrix);
     gl.uniform1i(uniforms.usesFixedColor, 1);
     gl.uniform4fv(uniforms.fixedColor, color);
-    const drawsTriangles = name === "highlight";
-    // The highlight lies exactly on the surface, so equal depth must pass.
+    const drawsTriangles = name === "highlight" || name === "triangles";
+    // Highlights lie exactly on the surface, so equal depth must pass.
     gl.depthFunc(gl.LEQUAL);
     this.drawElements(stored, name, drawsTriangles ? gl.TRIANGLES : gl.LINES);
     gl.depthFunc(gl.LESS);

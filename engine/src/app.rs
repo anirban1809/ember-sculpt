@@ -4,6 +4,7 @@
 use crate::camera::{Camera, Ray, VIEW_MAIN};
 use crate::document::{Document, History, Part};
 use crate::gizmo::{self, Change, Gizmo, GizmoDrag, GizmoKind, Handle};
+use crate::grid::{self, FloorView, Grid};
 use crate::mesh::{Hit, HitSides, Mesh, Neighbours, UvMap};
 use crate::render::{self, Buffers, ColorBy, Layout};
 use crate::sculpt::{apply_dab, Brush, BrushKind, Dab, Grab};
@@ -99,6 +100,9 @@ pub struct App {
     /// True when the gizmo follows the part's own axes instead of the scene's.
     pub uses_part_axes: bool,
     pub is_selecting_faces: bool,
+    /// True once the user has picked the active part. There is always an
+    /// active part to work on, but it only shows as selected after a pick.
+    pub is_part_selected: bool,
     /// One entry per face of the active part.
     pub selected_faces: Vec<bool>,
     pub brush: Brush,
@@ -107,6 +111,8 @@ pub struct App {
     pub compare: Compare,
     pub selected_island: Option<u32>,
     pub uv_view: UvView,
+    /// The floor grid. It belongs to the screen, so it isn't saved or undone.
+    pub grid: Grid,
     pub message: String,
     /// Goes up with every change, so the apps know when to save or refresh.
     pub change_count: u32,
@@ -143,6 +149,7 @@ impl Default for App {
             tool: Tool::Select,
             uses_part_axes: false,
             is_selecting_faces: false,
+            is_part_selected: false,
             selected_faces: Vec::new(),
             brush: Brush::default(),
             color_by: ColorBy::Material,
@@ -157,6 +164,7 @@ impl Default for App {
                 is_dragging_island: false,
                 last_pointer: (0.0, 0.0),
             },
+            grid: Grid::default(),
             message: String::new(),
             change_count: 0,
             drag: None,
@@ -186,6 +194,7 @@ impl App {
         self.history = History::default();
         self.new_cage = None;
         self.color_by = ColorBy::Material;
+        self.is_part_selected = false;
         self.clear_selection();
         self.frame_everything();
         self.redraw_everything();
@@ -366,7 +375,13 @@ impl App {
 
     pub fn build_floor(&mut self) {
         let (low, _) = self.document.bounds();
-        self.line_points = render::floor_lines(low.z - 0.005);
+        let view = FloorView {
+            target: self.camera.target,
+            eye: self.camera.eye(),
+            distance: self.camera.distance,
+            far: self.camera.far_distance(),
+        };
+        self.line_points = grid::floor_lines(&self.grid, low.z - 0.005, &view);
     }
 
     /// The brush circle, and its mirror image when mirroring is on.
@@ -552,9 +567,14 @@ impl App {
 
     fn select_at(&mut self, x: f32, y: f32, keep_others: bool) {
         let Some((index, hit)) = self.find_part_at(x, y) else {
+            // A click on empty space lets go of the part, unless Shift adds to the selection.
+            if !keep_others {
+                self.is_part_selected = false;
+            }
             return;
         };
         self.choose_part(index);
+        self.is_part_selected = true;
         if !self.is_selecting_faces {
             return;
         }
