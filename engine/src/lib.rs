@@ -14,6 +14,7 @@ pub mod document;
 pub mod edit;
 pub mod files;
 pub mod gizmo;
+pub mod grid;
 pub mod interface;
 pub mod mesh;
 pub mod render;

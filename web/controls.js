@@ -165,6 +165,37 @@ export function numberRow(label, read, change) {
   return result;
 }
 
+// One number box, with its name before it and its unit after it.
+// `read` and `readUnit` are given the state.
+export function numberField(label, read, change, readUnit) {
+  const result = element("div", "number-field");
+  const input = document.createElement("input");
+  input.inputMode = "decimal";
+  input.setAttribute("aria-label", label);
+  const unit = element("span");
+  let lastNumber = 0;
+  // Six significant digits, without trailing zeros.
+  const write = (number) => String(Number(number.toPrecision(6)));
+  input.addEventListener("change", () => {
+    const number = Number(input.value);
+    if (input.value.trim() !== "" && Number.isFinite(number)) {
+      change(number);
+    }
+    // Shows what was kept, which is the last good value if this one was refused.
+    input.value = write(lastNumber);
+  });
+  onRefresh((state) => {
+    lastNumber = read(state);
+    // Don't overwrite what someone is still typing.
+    if (document.activeElement !== input) {
+      input.value = write(lastNumber);
+    }
+    unit.textContent = readUnit(state);
+  });
+  result.append(element("span", "", label), input, unit);
+  return result;
+}
+
 // A list of label and value pairs, read fresh from the state each time.
 export function facts(readRows) {
   const result = element("dl", "facts");

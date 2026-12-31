@@ -1,6 +1,7 @@
 //! Reading and writing files.
 //!
-//! The .ember format is plain text with one item per line:
+//! Documents are saved as .siri files. Older documents used the .ember
+//! ending; both hold the same plain text, with one item per line:
 //!   part Head            starts a new part
 //!   material r g b s     its colour and shine
 //!   place x y z ...      position, rotation in degrees, scale

@@ -219,9 +219,29 @@ struct NumberRow: View {
     }
 }
 
+/// One number box, with its name before it and its unit after it.
+struct NumberField: View {
+    var label: String
+    var number: Double
+    var unit: String
+    var change: (Double) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .foregroundStyle(Theme.muted)
+                .frame(width: 54, alignment: .leading)
+            // Six significant digits, without trailing zeros.
+            NumberBox(name: label, number: number, format: { String(format: "%g", $0) }, change: change)
+            Text(unit).foregroundStyle(Theme.muted)
+        }
+    }
+}
+
 private struct NumberBox: View {
     var name: String
     var number: Double?
+    var format: (Double) -> String = { String(format: "%.3f", $0) }
     var change: (Double) -> Void
     @State private var text = ""
     @FocusState private var isFocused: Bool
@@ -230,7 +250,7 @@ private struct NumberBox: View {
         guard let number else {
             return ""
         }
-        return String(format: "%.3f", number)
+        return format(number)
     }
 
     /// Uses what was typed. Anything that isn't a number is thrown away.

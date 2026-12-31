@@ -5,6 +5,7 @@
 use crate::app::{App, Compare, Tool, Workspace, SMALLEST_SCALE};
 use crate::document::{Document, Part};
 use crate::edit;
+use crate::grid::GridUnit;
 use crate::mesh::Mesh;
 use crate::render::ColorBy;
 use crate::sculpt::BRUSH_NAMES;
@@ -85,6 +86,7 @@ pub fn run(app: &mut App, command: &str) -> Outcome {
         "color" => set_color(app, words.word()?),
         "uv" => uv_command(app, words),
         "view" => view_command(app, words.word()?),
+        "grid" => grid_command(app, words),
         "new" => {
             app.open(Document { name: "Untitled".to_string(), ..Document::default() });
             Ok(())
@@ -97,6 +99,23 @@ pub fn run(app: &mut App, command: &str) -> Outcome {
         "redo" => step_history(app, false),
         other => Err(format!("\"{other}\" is not a command.")),
     }
+}
+
+/// "grid infinite 1", "grid size 10", "grid spacing 0.5" or "grid unit cm".
+/// The spacing is in the grid's unit, and the size is the lines on each side.
+fn grid_command(app: &mut App, mut words: Words) -> Outcome {
+    match words.word()? {
+        "infinite" => app.grid.is_infinite = words.is_on_or_toggled(app.grid.is_infinite)?,
+        "size" => app.grid.set_lines_each_side(words.whole_number()?)?,
+        "spacing" => app.grid.set_spacing(words.number()?)?,
+        "unit" => {
+            let name = words.word()?;
+            let unit = GridUnit::from_name(name);
+            app.grid.set_unit(unit.ok_or(format!("\"{name}\" is not a unit. Use mm, cm, m, in or ft."))?);
+        }
+        other => return Err(format!("\"grid {other}\" is not a command.")),
+    }
+    Ok(())
 }
 
 fn step_history(app: &mut App, is_undo: bool) -> Outcome {
@@ -177,6 +196,7 @@ fn select(app: &mut App, mut words: Words) -> Outcome {
             let index = words.whole_number()?;
             check_part(app, index)?;
             app.choose_part(index);
+            app.is_part_selected = true;
         }
         "mode" => {
             app.is_selecting_faces = match words.word()? {
@@ -185,7 +205,10 @@ fn select(app: &mut App, mut words: Words) -> Outcome {
             };
             app.clear_selection();
         }
-        "none" => app.clear_selection(),
+        "none" => {
+            app.is_part_selected = false;
+            app.clear_selection();
+        }
         "all" => {
             app.is_selecting_faces = true;
             app.selected_faces.fill(true);
@@ -241,6 +264,8 @@ fn part_command(app: &mut App, mut words: Words) -> Outcome {
             app.history.record("Delete part", &app.document);
             app.document.parts.remove(app.document.active_part);
             app.document.active_part = app.document.active_part.saturating_sub(1);
+            // The part that becomes active wasn't picked.
+            app.is_part_selected = false;
         }
         "duplicate" => {
             let original = active_part(app)?.clone();
