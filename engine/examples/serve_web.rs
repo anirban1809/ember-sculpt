@@ -91,6 +91,7 @@ fn content_type(path: &Path) -> &'static str {
         "js" => "text/javascript; charset=utf-8",
         "wasm" => "application/wasm",
         "webp" => "image/webp",
+        "svg" => "image/svg+xml",
         _ => "text/plain; charset=utf-8",
     }
 }

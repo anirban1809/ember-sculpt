@@ -1,20 +1,33 @@
 // The tools and settings shown for each workspace.
 
 import {
-  button, check, clearControls, element, facts, formatCount, formatPercent, group, numberField, numberRow, onRefresh,
-  section, segments, slider,
+  button, check, clearControls, dial, element, facts, formatCount, formatPercent, group, icon, iconButton, labelledRow,
+  numberRow, onRefresh, section, sectionWithActions, segments, slider, wordButton,
 } from "./controls.js";
-import { withShortcut } from "./shortcuts.js";
+import { dropdown, showChoice } from "./menus.js";
+import { partsList } from "./parts-list.js";
+import { SHADING } from "./renderer.js";
+import { shortcutText, withShortcut } from "./shortcuts.js";
+import { readShownTheme } from "./theme.js";
 
 const BRUSHES = [
   "clay", "blob", "inflate", "scales", "move", "nudge", "twist", "pinch", "smooth", "flatten", "crease", "mask",
 ];
 
+const TRANSFORM_TOOLS = ["select", "move", "rotate", "scale"];
 const SHAPES = ["box", "sphere", "cylinder", "cone", "torus", "plane"];
 
 // The units the floor grid can be measured in. The names match engine/src/grid.rs.
-const GRID_UNITS = ["mm", "cm", "m", "in", "ft"];
+export const GRID_UNITS = ["mm", "cm", "m", "in", "ft"];
 const MOST_GRID_LINES_EACH_SIDE = 100;
+// The spacings that the grid's dial stops at. Any other number can be typed.
+const GRID_SPACINGS = [
+  0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000,
+];
+// The ways to draw surfaces, as [value, label] pairs.
+export const SHADING_CHOICES = Object.keys(SHADING).map((name) => [name, withCapital(name)]);
+// The front, right and top views, with their numbers in the engine.
+const SIDE_VIEWS = [[1, "Front"], [2, "Right"], [3, "Top"]];
 
 function withCapital(word) {
   return word[0].toUpperCase() + word.slice(1);
@@ -32,140 +45,256 @@ function hasFaces(state) {
   return state.selectedFaceCount > 0;
 }
 
-// `actions` comes from app.js: run(command), settings, and changeSetting(name, value).
+// A button in the left panel. Resting the pointer on it shows its name and its
+// shortcut. Tools without a shortcut have an empty actionId.
+function toolIcon(iconName, label, actionId, onClick, options = {}) {
+  return iconButton(iconName, label, onClick, {
+    ...options,
+    hint: () => withShortcut(label, actionId),
+  });
+}
+
+// A small heading with its tools below it, in the left panel.
+function toolGroup(title, ...tools) {
+  return group("tool-group", element("h4", "", title), group("icons", ...tools));
+}
+
+// `actions` comes from app.js: run(command), readState(), settings,
+// changeSetting(name, value), openExportDialog(), toggleSideViews()
+// and toggleTheme().
 export function buildPanels(workspace, actions) {
   const left = document.getElementById("left-panel");
   const right = document.getElementById("right-panel");
-  const options = document.getElementById("workspace-options");
+  const faceTools = document.getElementById("face-tools");
   const common = document.getElementById("common-options");
-  clearControls(left, right, options, common);
+  const viewOptions = document.getElementById("view-options");
+  clearControls(left, right, faceTools, common, viewOptions);
 
+  const { run } = actions;
   common.append(
-    button("Undo", () => actions.run("undo"), { isEnabled: (state) => state.canUndo }),
-    button("Redo", () => actions.run("redo"), { isEnabled: (state) => state.canRedo }),
-    button("Export", actions.exportObj, { isEnabled: hasPart }),
+    toolIcon("turn-left", "Undo", "undo", () => run("undo"), { isEnabled: (state) => state.canUndo }),
+    toolIcon("turn-right", "Redo", "redo", () => run("redo"), { isEnabled: (state) => state.canRedo }),
+    themeButton(actions.toggleTheme),
+    button("Export", actions.openExportDialog, { className: "button is-main", isEnabled: hasPart }),
   );
+  buildViewOptions(viewOptions, actions);
 
+  // The list keeps its place while the settings below it scroll.
+  const settingsStack = group("settings-stack");
+  right.append(partsList(run, actions.readState), settingsStack);
   if (workspace === "model") {
-    buildModelPanels(left, right, options, actions);
+    buildModelPanels(left, settingsStack, faceTools, actions);
   } else if (workspace === "sculpt") {
-    buildSculptPanels(left, right, options, actions);
+    buildSculptPanels(left, settingsStack, actions);
   } else if (workspace === "topology") {
-    buildTopologyPanels(left, right, options, actions);
+    buildTopologyPanels(left, settingsStack, actions);
   } else {
-    buildUvPanels(left, right, options, actions);
+    buildUvPanels(left, settingsStack, actions);
   }
+}
+
+// Shows a sun in the dark theme and a moon in the light one.
+function themeButton(toggleTheme) {
+  const readOtherTheme = () => (readShownTheme() === "dark" ? "light" : "dark");
+  const result = toolIcon("theme-light", "Switch theme", "theme", toggleTheme, {});
+  onRefresh(() => {
+    result.replaceChildren(icon(`theme-${readOtherTheme()}`));
+    result.title = withShortcut(`Switch to the ${readOtherTheme()} theme`, "theme");
+  });
+  return result;
+}
+
+// How the model is shown, in the bottom bar.
+function buildViewOptions(container, actions) {
+  const { run, settings, changeSetting } = actions;
+  const viewButton = (label, command, actionId, isEnabled) => {
+    const result = button(label, () => run(command), { className: "view-button", isEnabled: isEnabled });
+    const shortcut = element("small");
+    onRefresh(() => {
+      shortcut.textContent = shortcutText(actionId);
+    });
+    result.append(shortcut);
+    return result;
+  };
+  container.append(
+    segments("Shading", SHADING_CHOICES, () => settings.shading, (name) => changeSetting("shading", name)),
+    element("i", "divider"),
+    button("Wires", () => changeSetting("showsWires", !settings.showsWires), {
+      className: "view-button",
+      hint: () => "Show the edges of the active part",
+      isPressed: () => settings.showsWires,
+    }),
+    button("Infinite grid", () => run("grid infinite toggle"), {
+      className: "view-button",
+      isPressed: (state) => state.grid.isInfinite,
+    }),
+    viewButton("Show all", "view frame", "view-frame", () => true),
+    viewButton("Show active", "view focus", "view-focus", hasPart),
+  );
 }
 
 // ----- Model -----
 
-function buildModelPanels(left, right, options, actions) {
+function buildModelPanels(left, right, faceTools, actions) {
   const { run, settings, changeSetting } = actions;
 
-  options.append(
-    settingSlider(actions, "extrudeDistance", "Extrude", -0.5, 0.5, 0.01, (value) => value.toFixed(2)),
-    settingSlider(actions, "insetAmount", "Inset", 0.005, 0.2, 0.005, (value) => value.toFixed(3)),
-    settingSlider(actions, "copyCount", "Copies", 2, 72, 1),
-    settingSlider(actions, "combineDetail", "Combine detail", 64, 256, 8),
-  );
-
-  const tool = (name) => button(withCapital(name), () => run(`tool ${name}`), {
-    isPressed: (state) => state.tool === name,
-    hint: () => withShortcut(withCapital(name), `tool-${name}`),
+  // The place of a part in the list, or -1 if it was deleted or is active.
+  const findOtherPart = (state, id) => {
+    const index = state.parts.findIndex((part) => part.id === id);
+    return index === state.activePart ? -1 : index;
+  };
+  const combine = (label, how) => toolIcon(how, label, "", () => {
+    run(`combine ${how} ${findOtherPart(actions.readState(), settings.otherPartId)} ${settings.combineDetail}`);
+  }, {
+    isEnabled: (state) => findOtherPart(state, settings.otherPartId) >= 0,
   });
-  const faceTool = (label, makeCommand) => button(label, () => run(makeCommand()), { isEnabled: hasFaces });
-  const meshTool = (label, command) => button(label, () => run(command), { isEnabled: hasPart });
+  const repeat = () => {
+    const centerPart = findOtherPart(actions.readState(), settings.repeatCenterId);
+    const center = centerPart < 0 ? "scene" : centerPart;
+    run(`repeat ${settings.copyCount} ${center}`);
+  };
 
+  const facesGroup = toolGroup(
+    "Faces",
+    toolIcon("extrude", "Extrude faces", "face-extrude", () => run(`face extrude ${settings.extrudeDistance}`), { isEnabled: hasFaces }),
+    toolIcon("inset", "Inset faces", "face-inset", () => run(`face inset ${settings.insetAmount}`), { isEnabled: hasFaces }),
+    toolIcon("delete", "Delete faces", "face-delete", () => run("face delete"), { isEnabled: hasFaces }),
+  );
   left.append(
-    section(
-      "Select",
-      group(
-        "stack",
-        segments("Select", [["part", "Part"], ["face", "Face"]],
-          (state) => (state.isSelectingFaces ? "face" : "part"),
-          (value) => run(`select mode ${value}`)),
-        group("grid-two",
-          meshTool("All", "select all"),
-          meshTool("None", "select none"),
-          button("Grow", () => run("select grow"), { isEnabled: hasFaces }),
-          meshTool("Invert", "select invert")),
-      ),
+    toolGroup(
+      "Pick",
+      toolIcon("select-parts", "Parts", "select-mode", () => run("select mode part"), { isPressed: (state) => !state.isSelectingFaces }),
+      toolIcon("select-faces", "Faces", "select-mode", () => run("select mode face"), { isPressed: (state) => state.isSelectingFaces }),
     ),
-    section("Transform", group(
-      "stack",
-      group("grid-two", tool("select"), tool("move"), tool("rotate"), tool("scale")),
-      segments("Handle directions", [["global", "Global"], ["local", "Local"]],
-        (state) => state.axes,
-        (value) => run(`axes ${value}`)),
-      element("p", "note", "Hold Control while dragging a handle to move in even steps."),
-    )),
-    section("Add part", group("grid-two", ...SHAPES.map((shape) => button(withCapital(shape), () => run(`part add ${shape}`))))),
-    section("Build faces", group(
-      "grid-two",
-      faceTool("Extrude", () => `face extrude ${settings.extrudeDistance}`),
-      faceTool("Inset", () => `face inset ${settings.insetAmount}`),
-      faceTool("Delete", () => "face delete"),
-      meshTool("Subdivide", "mesh subdivide"),
-      meshTool("Relax", "mesh relax"),
-      meshTool("Mirror", "mesh mirror"),
-    )),
+    toolGroup("Transform", ...TRANSFORM_TOOLS.map((name) => toolIcon(name, withCapital(name), `tool-${name}`, () => run(`tool ${name}`), {
+      isPressed: (state) => state.tool === name,
+    }))),
+    facesGroup,
+    toolGroup(
+      "Handles",
+      toolIcon("axes-global", "Line up with the scene", "axes-toggle", () => run("axes global"), { isPressed: (state) => state.axes === "global" }),
+      toolIcon("axes-local", "Line up with the part", "axes-toggle", () => run("axes local"), { isPressed: (state) => state.axes === "local" }),
+    ),
+    toolGroup(
+      "Selection",
+      toolIcon("select-all", "Select all faces", "select-all", () => run("select all"), { isEnabled: hasPart }),
+      toolIcon("select-none", "Select none", "select-none", () => run("select none"), { isEnabled: hasPart }),
+      toolIcon("select-grow", "Grow selection", "select-grow", () => run("select grow"), { isEnabled: hasFaces }),
+      toolIcon("select-invert", "Invert selection", "select-invert", () => run("select invert"), { isEnabled: hasPart }),
+    ),
+    toolGroup(
+      "Whole part",
+      toolIcon("subdivide", "Subdivide", "mesh-subdivide", () => run("mesh subdivide"), { isEnabled: hasPart }),
+      toolIcon("relax", "Relax", "mesh-relax", () => run("mesh relax"), { isEnabled: hasPart }),
+      toolIcon("mirror", "Mirror", "mesh-mirror", () => run("mesh mirror"), { isEnabled: hasPart }),
+      toolIcon("repeat", "Repeat around", "", repeat, { isEnabled: hasPart }),
+    ),
+    toolGroup("Combine", combine("Join", "join"), combine("Cut", "cut"), combine("Overlap", "overlap")),
+    toolGroup("Add part", ...SHAPES.map((shape) => toolIcon(shape, withCapital(shape), "", () => run(`part add ${shape}`)))),
   );
 
-  const combine = (label, how) => button(label, () => run(`combine ${how} ${settings.otherPart} ${settings.combineDetail}`), {
-    isEnabled: (state) => settings.otherPart >= 0 && state.parts.length > 1,
-  });
-  left.append(
-    section("Combine with", group(
-      "stack",
-      partChoice(settings.otherPart, (value) => changeSetting("otherPart", value), "Choose a part"),
-      group("grid-two", combine("Join", "join"), combine("Cut", "cut"), combine("Overlap", "overlap")),
-    )),
-    section("Repeat around", group(
-      "stack",
-      partChoice(settings.repeatCenter, (value) => changeSetting("repeatCenter", value), "Scene middle"),
-      button("Repeat", () => {
-        const center = settings.repeatCenter < 0 ? "scene" : settings.repeatCenter;
-        run(`repeat ${settings.copyCount} ${center}`);
-      }, { isEnabled: hasPart }),
-    )),
-  );
+  fillFaceTools(faceTools, facesGroup, actions);
 
   right.append(
-    partsSection(actions),
-    transformSection(run),
-    section("Part", group("grid-two", meshTool("Duplicate", "part duplicate"), meshTool("Delete", "part delete"))),
-    displaySection(actions),
-    gridSection(actions.run),
+    activePartSection(run),
+    group(
+      "section",
+      group(
+        "dials",
+        settingDial(actions, "copyCount", "Copies", 2, 72, 1),
+        settingDial(actions, "combineDetail", "Detail", 64, 256, 8),
+        ...gridDials(run),
+      ),
+      labelledRow("Combine with", partChoice("Combine with", "otherPartId", "Choose a part")),
+      labelledRow("Repeat around", partChoice("Repeat around", "repeatCenterId", "Scene middle")),
+      gridUnitRow(run),
+    ),
+    sideViewsSection(actions),
     historySection(),
   );
 
   // A drop-down list of every part except the active one.
-  function partChoice(startValue, onChoose, emptyLabel) {
-    const select = document.createElement("select");
-    select.setAttribute("aria-label", emptyLabel);
-    select.addEventListener("change", () => onChoose(Number(select.value)));
-    let chosen = startValue;
-    onRefresh((state) => {
-      chosen = select.options.length > 0 ? Number(select.value) : startValue;
-      select.replaceChildren(new Option(emptyLabel, "-1"));
+  function partChoice(label, settingName, emptyLabel) {
+    let state = null;
+    // A deleted part shows as nothing chosen.
+    const findChosen = () => findOtherPart(state, settings[settingName]);
+
+    function readRows() {
+      const chosenIndex = findChosen();
+      const nothing = {
+        label: emptyLabel,
+        isChosen: chosenIndex < 0,
+        action: () => changeSetting(settingName, null),
+      };
+      const rows = [nothing, "line"];
       for (let index = 0; index < state.parts.length; index += 1) {
+        const part = state.parts[index];
         if (index !== state.activePart) {
-          select.append(new Option(state.parts[index].name, String(index)));
+          rows.push({
+            label: part.name,
+            isChosen: index === chosenIndex,
+            action: () => changeSetting(settingName, part.id),
+          });
         }
       }
-      const stillExists = Array.from(select.options).some((option) => Number(option.value) === chosen);
-      if (!stillExists) {
-        chosen = -1;
-        onChoose(-1);
-      }
-      select.value = String(chosen);
+      return rows;
+    }
+
+    const button = dropdown(readRows);
+    onRefresh((newState) => {
+      state = newState;
+      const chosenIndex = findChosen();
+      showChoice(button, label, chosenIndex < 0 ? emptyLabel : state.parts[chosenIndex].name);
     });
-    return select;
+    return button;
   }
 }
 
-function settingSlider(actions, name, label, lowest, highest, step, format) {
-  return slider({
+// The tools for selected faces. They open beside the Faces group while there is
+// something selected.
+function fillFaceTools(container, facesGroup, actions) {
+  const { run } = actions;
+  const count = element("span");
+  const setting = (name, label, lowest, highest, step, decimals, actionId) => slider({
+    label: label,
+    lowest: lowest,
+    highest: highest,
+    step: step,
+    format: (value) => value.toFixed(decimals),
+    read: () => actions.settings[name],
+    change: (value) => actions.changeSetting(name, value),
+    readHint: () => shortcutText(actionId),
+  });
+  container.append(
+    sectionWithActions(
+      count,
+      [
+        wordButton("Grow", () => run("select grow")),
+        wordButton("Invert", () => run("select invert")),
+        wordButton("Delete", () => run("face delete")),
+      ],
+      setting("extrudeDistance", "Extrude", -0.5, 0.5, 0.01, 2, "face-extrude"),
+      setting("insetAmount", "Inset", 0.005, 0.2, 0.005, 3, "face-inset"),
+    ),
+  );
+  onRefresh((state) => {
+    const isOne = state.selectedFaceCount === 1;
+    count.textContent = `${formatCount(state.selectedFaceCount)} ${isOne ? "face" : "faces"}`;
+    container.hidden = !hasFaces(state);
+    placeBesideGroup();
+  });
+  // In a short window the tools on the left can scroll.
+  document.getElementById("left-panel").onscroll = placeBesideGroup;
+
+  function placeBesideGroup() {
+    const areaTop = container.offsetParent === null ? 0 : container.offsetParent.getBoundingClientRect().top;
+    const top = facesGroup.getBoundingClientRect().top - areaTop;
+    container.style.top = `${Math.max(0, top)}px`;
+  }
+}
+
+function settingDial(actions, name, label, lowest, highest, step, format) {
+  return dial({
     label: label,
     lowest: lowest,
     highest: highest,
@@ -178,9 +307,9 @@ function settingSlider(actions, name, label, lowest, highest, step, format) {
 
 // ----- Sculpt -----
 
-function buildSculptPanels(left, right, options, actions) {
+function buildSculptPanels(left, right, actions) {
   const { run } = actions;
-  const brushSlider = (name, label, lowest, highest, step, format) => slider({
+  const brushDial = (name, label, lowest, highest, step, format) => dial({
     label: label,
     lowest: lowest,
     highest: highest,
@@ -190,86 +319,71 @@ function buildSculptPanels(left, right, options, actions) {
     change: (value) => run(`brush ${name} ${value}`),
   });
 
-  options.append(
-    segments("Direction", [[false, "Add"], [true, "Carve"]],
-      (state) => state.brush.isCarving,
-      (value) => run(`brush carve ${value ? 1 : 0}`)),
-    brushSlider("size", "Size", 4, 200, 1, (value) => `${Math.round(value)} px`),
-    brushSlider("strength", "Strength", 0, 1, 0.01, formatPercent),
-    brushSlider("hardness", "Hardness", 0, 1, 0.01, formatPercent),
-    brushSlider("smoothing", "Smoothing", 0, 1, 0.01, formatPercent),
-  );
-
-  const brushGrid = group("brushes");
-  for (const name of BRUSHES) {
+  const brushButtons = BRUSHES.map((name) => {
     const choice = button("", () => run(`brush type ${name}`), {
       className: "brush",
       isPressed: (state) => state.brush.type === name,
       hint: () => withShortcut(withCapital(name), `brush-${name}`),
     });
+    choice.setAttribute("aria-label", withCapital(name));
     const picture = document.createElement("img");
     picture.src = `brushes/${name}.webp`;
     picture.alt = "";
-    choice.append(picture, withCapital(name));
-    brushGrid.append(choice);
-  }
-
+    choice.append(picture);
+    return choice;
+  });
   left.append(
-    section("Brushes", brushGrid),
-    section("Stroke", check("Mirror on X", (state) => state.brush.isMirrored, (value) => run(`brush mirror ${value ? 1 : 0}`))),
-    section("Mask", group(
-      "stack",
-      element("p", "note", "Paint with the Mask brush to protect an area."),
-      group("grid-two",
-        button("Invert", () => run("mask invert"), { isEnabled: hasPart }),
-        button("Clear", () => run("mask clear"), { isEnabled: hasPart })),
-    )),
+    toolGroup("Brush", ...brushButtons),
+    toolGroup("Stroke", toolIcon("mirror", "Mirror on X", "brush-mirror", () => run("brush mirror toggle"), {
+      isPressed: (state) => state.brush.isMirrored,
+    })),
+    toolGroup(
+      "Mask",
+      toolIcon("invert-mask", "Invert mask", "mask-invert", () => run("mask invert"), { isEnabled: hasPart }),
+      toolIcon("clear-mask", "Clear mask", "mask-clear", () => run("mask clear"), { isEnabled: hasPart }),
+    ),
   );
+
+  const brushName = element("span");
+  onRefresh((state) => {
+    brushName.textContent = `${withCapital(state.brush.type)} brush`;
+  });
+  const direction = segments("Direction", [[false, "Add"], [true, "Carve"]],
+    (state) => state.brush.isCarving,
+    (value) => run(`brush carve ${value ? 1 : 0}`));
   right.append(
-    partsSection(actions),
-    section("Detail", group(
-      "stack",
-      facts((state) => {
-        const part = readActivePart(state);
-        return part === undefined ? [] : [["Faces", formatCount(part.faces)], ["Points", formatCount(part.points)]];
-      }),
-      element("p", "note", "Subdivide splits every face into four, so brushes can add finer detail."),
-      button("Subdivide", () => run("mesh subdivide"), { isEnabled: hasPart }),
+    sectionWithActions(brushName, [direction], group(
+      "dials",
+      brushDial("size", "Size", 4, 200, 1, (value) => `${Math.round(value)} px`),
+      brushDial("strength", "Strength", 0, 1, 0.01, formatPercent),
+      brushDial("hardness", "Hardness", 0, 1, 0.01, formatPercent),
+      brushDial("smoothing", "Smoothing", 0, 1, 0.01, formatPercent),
     )),
-    displaySection(actions),
-    gridSection(actions.run),
+    sectionWithActions("Detail", [wordButton("Subdivide", () => run("mesh subdivide"), {
+      isEnabled: hasPart,
+      hint: () => "Split every face into four, so brushes can add finer detail",
+    })], facts((state) => {
+      const part = readActivePart(state);
+      return part === undefined ? [] : [["Faces", formatCount(part.faces)], ["Points", formatCount(part.points)]];
+    })),
+    gridSection(run),
+    sideViewsSection(actions),
     historySection(),
   );
 }
 
 // ----- Topology -----
 
-function buildTopologyPanels(left, right, options, actions) {
+function buildTopologyPanels(left, right, actions) {
   const { run, settings } = actions;
   const hasNewCage = (state) => state.newCage !== undefined;
 
-  options.append(
-    element("span", "note", "Compare"),
-    segments("Compare", [["old", "Old cage"], ["split", "Split"], ["new", "New cage"]],
-      (state) => state.compare,
-      (value) => run(`cage compare ${value}`)),
-    element("span", "note", "Color by"),
-    segments("Color by", [["material", "Plain"], ["density", "Density"], ["quality", "Quality"]],
-      (state) => state.colorBy,
-      (value) => run(`color ${value}`)),
-  );
-
-  left.append(
-    section("New cage", group(
-      "stack",
-      element("p", "note", "Rebuilds the active part with even, four-sided faces. The old cage stays until you replace it."),
-      settingSlider(actions, "targetFaces", "Target faces", 500, 60000, 100, formatCount),
-      settingSlider(actions, "cageSmoothing", "Smoothing", 0, 30, 1),
-      button("Build new cage", () => run(`cage build ${settings.targetFaces} ${settings.cageSmoothing}`), { isEnabled: hasPart }),
-      button("Replace cage", () => run("cage replace"), { className: "button is-main", isEnabled: hasNewCage }),
-      button("Discard", () => run("cage discard"), { isEnabled: hasNewCage }),
-    )),
-  );
+  left.append(toolGroup(
+    "New cage",
+    toolIcon("build-cage", "Build new cage", "", () => run(`cage build ${settings.targetFaces} ${settings.cageSmoothing}`), { isEnabled: hasPart }),
+    toolIcon("replace-cage", "Replace old cage", "", () => run("cage replace"), { isMain: true, isEnabled: hasNewCage }),
+    toolIcon("delete", "Discard new cage", "", () => run("cage discard"), { isEnabled: hasNewCage }),
+  ));
 
   const bars = group("bars");
   onRefresh((state) => {
@@ -287,17 +401,27 @@ function buildTopologyPanels(left, right, options, actions) {
   });
 
   right.append(
-    partsSection(actions),
-    section("Face quality", group(
-      "stack",
-      bars,
-      facts((state) => {
-        const cage = state.newCage || state.cage;
-        return cage === undefined ? [] : [["Average", `${cage.averageQuality.toFixed(2)} of 1`]];
-      }),
-    )),
-    section("Topology", facts((state) => {
+    section(
+      "New cage",
+      element("p", "note", "Rebuilds the active part with even, four-sided faces. The old cage stays until you replace it."),
+      group(
+        "dials",
+        settingDial(actions, "targetFaces", "Target faces", 500, 60000, 100, formatCount),
+        settingDial(actions, "cageSmoothing", "Smoothing", 0, 30, 1),
+      ),
+      labelledRow("Compare", segments("Compare", [["old", "Old cage"], ["split", "Split"], ["new", "New cage"]],
+        (state) => state.compare,
+        (value) => run(`cage compare ${value}`))),
+      labelledRow("Color by", segments("Color by", [["material", "Plain"], ["density", "Density"], ["quality", "Quality"]],
+        (state) => state.colorBy,
+        (value) => run(`color ${value}`))),
+    ),
+    section("Face quality", bars, facts((state) => {
       const rows = [];
+      const cage = state.newCage || state.cage;
+      if (cage !== undefined) {
+        rows.push(["Average", `${cage.averageQuality.toFixed(2)} of 1`]);
+      }
       if (state.newCage !== undefined) {
         rows.push(["New cage", formatCount(state.newCage.faces)]);
         rows.push(["Four-sided", formatPercent(state.newCage.fourSided / state.newCage.faces)]);
@@ -308,48 +432,35 @@ function buildTopologyPanels(left, right, options, actions) {
       }
       return rows;
     })),
-    displaySection(actions),
-    gridSection(actions.run),
+    gridSection(run),
+    sideViewsSection(actions),
     historySection(),
   );
 }
 
 // ----- UV Layout -----
 
-function buildUvPanels(left, right, options, actions) {
+function buildUvPanels(left, right, actions) {
   const { run, settings } = actions;
   const hasLayout = (state) => state.uv !== undefined;
   const hasIsland = (state) => hasLayout(state) && state.uv.selectedIsland >= 0;
 
-  options.append(
-    element("span", "note", "Color by"),
-    segments("Color by", [["material", "Plain"], ["islands", "Island"], ["stretch", "Stretch"]],
-      (state) => state.colorBy,
-      (value) => run(`color ${value}`)),
-  );
-
   left.append(
-    section("Unwrap", group(
-      "stack",
-      element("p", "note", "Cuts the active part into islands and lays them flat in the square."),
-      settingSlider(actions, "angleLimit", "Angle limit", 20, 85, 1, (value) => `${value}°`),
-      settingSlider(actions, "islandGap", "Gap", 0, 0.03, 0.001, (value) => `${(value * 100).toFixed(1)}%`),
-      button("Unwrap", () => run(`uv unwrap ${settings.angleLimit} ${settings.islandGap}`), {
-        className: "button is-main",
-        isEnabled: hasPart,
-      }),
-    )),
-    section("Selected island", group(
-      "grid-two",
-      button("Turn left", () => run("uv rotate 15"), { isEnabled: hasIsland }),
-      button("Turn right", () => run("uv rotate -15"), { isEnabled: hasIsland }),
-      button("Bigger", () => run("uv scale 1.1"), { isEnabled: hasIsland }),
-      button("Smaller", () => run("uv scale 0.9"), { isEnabled: hasIsland }),
-    )),
-    section("View", group("grid-two", button("Show all", () => run("uv frame")))),
+    toolGroup("Unwrap", toolIcon("unwrap", "Unwrap", "", () => run(`uv unwrap ${settings.angleLimit} ${settings.islandGap}`), {
+      isMain: true,
+      isEnabled: hasPart,
+    })),
+    toolGroup(
+      "Island",
+      toolIcon("turn-left", "Turn left", "", () => run("uv rotate 15"), { isEnabled: hasIsland }),
+      toolIcon("turn-right", "Turn right", "", () => run("uv rotate -15"), { isEnabled: hasIsland }),
+      toolIcon("bigger", "Bigger", "", () => run("uv scale 1.1"), { isEnabled: hasIsland }),
+      toolIcon("smaller", "Smaller", "", () => run("uv scale 0.9"), { isEnabled: hasIsland }),
+    ),
+    toolGroup("Layout", toolIcon("show-all", "Show the whole layout", "", () => run("uv frame"))),
   );
 
-  const islandRows = element("div");
+  const islandRows = element("div", "island-rows");
   onRefresh((state) => {
     islandRows.replaceChildren();
     if (!hasLayout(state)) {
@@ -372,9 +483,19 @@ function buildUvPanels(left, right, options, actions) {
   });
 
   right.append(
-    partsSection(actions),
-    section("Islands", islandRows),
-    section("Layout", facts((state) => {
+    section(
+      "Unwrap",
+      element("p", "note", "Cuts the active part into islands and lays them flat in the square."),
+      group(
+        "dials",
+        settingDial(actions, "angleLimit", "Angle limit", 20, 85, 1, (value) => `${value}°`),
+        settingDial(actions, "islandGap", "Gap", 0, 0.03, 0.001, (value) => `${(value * 100).toFixed(1)}%`),
+      ),
+      labelledRow("Color by", segments("Color by", [["material", "Plain"], ["islands", "Island"], ["stretch", "Stretch"]],
+        (state) => state.colorBy,
+        (value) => run(`color ${value}`))),
+    ),
+    section("Islands", islandRows, facts((state) => {
       if (!hasLayout(state)) {
         return [];
       }
@@ -396,96 +517,141 @@ function buildUvPanels(left, right, options, actions) {
 
 // ----- Sections shared by several workspaces -----
 
-function partsSection(actions) {
-  const { run } = actions;
-  const rows = element("div");
+function activePartSection(run) {
+  const name = element("span");
   onRefresh((state) => {
-    rows.replaceChildren();
-    if (state.parts.length === 0) {
-      rows.append(element("p", "note", "No parts yet. Add one from the Model tab."));
-    }
-    for (let index = 0; index < state.parts.length; index += 1) {
-      const part = state.parts[index];
-      const row = element("div", index === state.activePart ? "row is-active" : "row");
-      const name = element("button", "row-name", part.name);
-      name.title = "Double-click to rename";
-      name.addEventListener("click", () => run(`select part ${index}`));
-      name.addEventListener("dblclick", () => {
-        const newName = window.prompt("Part name", part.name);
-        if (newName !== null && newName.trim() !== "") {
-          run(`part rename ${index} ${newName}`);
-        }
-      });
-      const eye = element("button", "eye", part.isVisible ? "Hide" : "Show");
-      eye.setAttribute("aria-label", `${eye.textContent} ${part.name}`);
-      eye.setAttribute("aria-pressed", String(part.isVisible));
-      eye.addEventListener("click", () => run(`part show ${index} ${part.isVisible ? 0 : 1}`));
-      row.append(name, element("span", "row-count", formatCount(part.faces)), eye);
-      rows.append(row);
-    }
+    const part = readActivePart(state);
+    name.textContent = part === undefined ? "No part" : part.name;
   });
-  return section("Parts", rows);
-}
-
-function transformSection(run) {
-  const row = (label, name) => numberRow(
+  const row = (label, place) => numberRow(
     label,
     (state) => {
       const part = readActivePart(state);
-      return part === undefined ? undefined : part[name];
+      return part === undefined ? undefined : part[place];
     },
-    (numbers) => run(`place ${name} ${numbers.join(" ")}`),
+    (drag) => drag[place],
+    (numbers) => run(`place ${place} ${numbers.join(" ")}`),
   );
-  return section("Transform", row("Position", "position"), row("Rotation", "rotation"), row("Scale", "scale"));
-}
-
-function displaySection(actions) {
-  const { settings, changeSetting, run } = actions;
-  return section("Display", group(
-    "stack",
-    check("Wires on the active part", () => settings.showsWires, (value) => changeSetting("showsWires", value)),
-    group("grid-two",
-      button("Show all", () => run("view frame")),
-      button("Show active", () => run("view focus"), { isEnabled: hasPart })),
-  ));
+  const axisNames = group("field-row", element("span"));
+  for (const axis of ["x", "y", "z"]) {
+    axisNames.append(element("b", `axis-${axis}`, axis.toUpperCase()));
+  }
+  const size = group("field-row", element("span", "", "Size, m"));
+  const sizeValues = [element("output"), element("output"), element("output")];
+  size.append(...sizeValues);
+  onRefresh((state) => {
+    for (let axis = 0; axis < sizeValues.length; axis += 1) {
+      const hasSize = state.activeDetails !== undefined;
+      sizeValues[axis].textContent = hasSize ? state.activeDetails.size[axis].toFixed(3) : "";
+    }
+  });
+  return sectionWithActions(
+    name,
+    [
+      wordButton("Duplicate", () => run("part duplicate"), { isEnabled: hasPart }),
+      wordButton("Delete", () => run("part delete"), { isEnabled: hasPart }),
+    ],
+    axisNames,
+    row("Position", "position"),
+    row("Rotation", "rotation"),
+    row("Scale", "scale"),
+    size,
+  );
 }
 
 // The floor grid: how far it reaches, and how far apart its lines are.
 function gridSection(run) {
-  const size = slider({
-    label: "Grid size",
-    lowest: 1,
-    highest: MOST_GRID_LINES_EACH_SIDE,
-    step: 1,
-    read: (state) => state.grid.linesEachSide,
-    change: (value) => run(`grid size ${value}`),
-    format: (value) => `${value} each side`,
-  });
-  // An infinite grid has no size.
-  onRefresh((state) => {
-    size.hidden = state.grid.isInfinite;
-  });
-  return section("Grid", group(
-    "stack",
-    check("Infinite grid", (state) => state.grid.isInfinite, (value) => run(`grid infinite ${value ? 1 : 0}`)),
-    size,
-    segments("Grid unit", GRID_UNITS.map((unit) => [unit, unit]), (state) => state.grid.unit,
-      (unit) => run(`grid unit ${unit}`)),
-    numberField("Spacing", (state) => state.grid.spacing, (value) => run(`grid spacing ${value}`),
-      (state) => state.grid.unit),
-  ));
+  return section("Grid", group("dials", ...gridDials(run)), gridUnitRow(run));
 }
 
-function historySection() {
-  const rows = element("div", "stack");
-  onRefresh((state) => {
-    rows.replaceChildren();
-    if (state.history.length === 0) {
-      rows.append(element("p", "note", "Nothing changed yet."));
+export function gridDials(run) {
+  const nearestSpacing = (state) => {
+    let nearest = 0;
+    for (let index = 0; index < GRID_SPACINGS.length; index += 1) {
+      const distance = Math.abs(GRID_SPACINGS[index] - state.grid.spacing);
+      if (distance < Math.abs(GRID_SPACINGS[nearest] - state.grid.spacing)) {
+        nearest = index;
+      }
     }
-    for (const name of state.history) {
-      rows.append(element("span", "", name));
-    }
+    return nearest;
+  };
+  return [
+    dial({
+      label: "Grid lines",
+      lowest: 1,
+      highest: MOST_GRID_LINES_EACH_SIDE,
+      step: 1,
+      read: (state) => state.grid.linesEachSide,
+      change: (value) => run(`grid size ${value}`),
+      // An infinite grid has no size.
+      isEnabled: (state) => !state.grid.isInfinite,
+    }),
+    dial({
+      label: "Grid spacing",
+      lowest: 0,
+      highest: GRID_SPACINGS.length - 1,
+      step: 1,
+      read: nearestSpacing,
+      change: (index) => run(`grid spacing ${GRID_SPACINGS[index]}`),
+      format: (index, state) => `${Number(state.grid.spacing.toPrecision(6))} ${state.grid.unit}`,
+      readTyped: (state) => Number(state.grid.spacing.toPrecision(6)),
+      changeTyped: (spacing) => run(`grid spacing ${spacing}`),
+    }),
+  ];
+}
+
+function gridUnitRow(run) {
+  const units = GRID_UNITS.map((unit) => [unit, unit]);
+  const choice = segments("Grid unit", units, (state) => state.grid.unit, (unit) => run(`grid unit ${unit}`));
+  choice.classList.add("is-plain");
+  return labelledRow("Grid unit", choice);
+}
+
+// The model from the front, the right and the top. Clicking one turns the main
+// view the same way. app.js draws the pictures.
+function sideViewsSection(actions) {
+  const views = group("side-views");
+  for (const [view, label] of SIDE_VIEWS) {
+    const choice = element("button");
+    choice.type = "button";
+    choice.title = `Look from the ${label.toLowerCase()}`;
+    choice.addEventListener("click", () => actions.run(`view ${label.toLowerCase()}`));
+    const canvas = document.createElement("canvas");
+    canvas.dataset.view = view;
+    choice.append(canvas, element("span", "", label));
+    views.append(choice);
+  }
+  const toggle = wordButton("", actions.toggleSideViews, { hint: () => withShortcut("Show or hide side views", "side-views") });
+  onRefresh(() => {
+    views.hidden = !actions.settings.showsSideViews;
+    toggle.textContent = actions.settings.showsSideViews ? "Hide" : "Show";
   });
-  return section("History", rows);
+  return sectionWithActions("Side views", [toggle], views);
+}
+
+// One line with the last change. Clicking it lists the changes before it.
+function historySection() {
+  const summary = element("span", "muted");
+  const rows = element("ol", "history-rows");
+  const heading = element("button", "history-head");
+  heading.type = "button";
+  const arrow = icon("arrow-right");
+  heading.append(element("h3", "", "History"), summary, arrow);
+  let isOpen = false;
+  function showOrHideRows() {
+    rows.hidden = !isOpen;
+    heading.setAttribute("aria-expanded", String(isOpen));
+    heading.title = isOpen ? "Hide earlier changes" : "Show earlier changes";
+  }
+  heading.addEventListener("click", () => {
+    isOpen = !isOpen;
+    showOrHideRows();
+  });
+  showOrHideRows();
+  onRefresh((state) => {
+    const steps = state.stepCount === 1 ? "1 step" : `${state.stepCount} steps`;
+    summary.textContent = state.stepCount === 0 ? "Nothing changed yet" : `${state.history[0]}, ${steps}`;
+    rows.replaceChildren(...state.history.map((name) => element("li", "", name)));
+  });
+  return group("section", heading, rows);
 }

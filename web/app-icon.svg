@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- The app icon. mac/AppIcon.icns is made from this drawing, so change both.
+       The Mac file starts at 128 pixels. macOS 26 puts a pale frame around
+       smaller drawings, but shrinks the larger ones without a frame. -->
+  <rect width="100" height="100" rx="22.5" fill="#222428"/>
+  <!-- The thin outlines close the gaps between neighbouring faces. -->
+  <g stroke-width="0.6" stroke-linejoin="round">
+    <polygon points="56,13 74,44 52,62" fill="#3f8beb" stroke="#3f8beb"/>
+    <polygon points="74,44 77,64 52,62" fill="#1a66d6" stroke="#1a66d6"/>
+    <polygon points="77,64 63,85 52,62" fill="#164fa6" stroke="#164fa6"/>
+    <polygon points="63,85 38,85 52,62" fill="#cfe3fb" stroke="#cfe3fb"/>
+    <polygon points="38,85 23,65 52,62" fill="#8cc0ff" stroke="#8cc0ff"/>
+    <polygon points="23,65 30,42 41,50" fill="#5aa5ff" stroke="#5aa5ff"/>
+    <polygon points="23,65 41,50 52,62" fill="#a6cfff" stroke="#a6cfff"/>
+    <polygon points="41,50 56,13 52,62" fill="#74b3ff" stroke="#74b3ff"/>
+  </g>
+</svg>

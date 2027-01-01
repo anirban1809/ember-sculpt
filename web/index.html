@@ -4,57 +4,97 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ember Model</title>
+  <link rel="icon" type="image/svg+xml" href="app-icon.svg">
   <link rel="stylesheet" href="style.css">
+  <!-- Waits with drawing the page, so it doesn't start in the wrong theme. -->
+  <script type="module" src="theme.js" blocking="render"></script>
 </head>
 <body>
-  <header id="menu-bar">
-    <nav id="menus" aria-label="Menu"></nav>
-    <div id="document-title"><strong id="document-name"></strong> <span id="save-status"></span></div>
-    <div></div>
-  </header>
-
-  <div id="tool-bar">
+  <header id="top-bar">
+    <div>
+      <nav id="menus" aria-label="Menus"></nav>
+      <nav id="all-menus" aria-label="Menus"></nav>
+    </div>
     <nav id="workspace-tabs" aria-label="Workspace"></nav>
-    <div id="workspace-options"></div>
-    <div id="common-options"></div>
-  </div>
+    <div id="top-bar-end">
+      <span id="save-status"></span>
+      <strong id="document-name"></strong>
+      <div id="common-options"></div>
+    </div>
+  </header>
 
   <main>
     <aside id="left-panel" aria-label="Tools"></aside>
     <section id="viewport" aria-label="Model view">
       <canvas id="canvas" tabindex="0" aria-label="3D view of the model"></canvas>
-      <div id="view-labels"></div>
+      <div id="view-divider" hidden></div>
       <div id="split-line" role="separator" aria-orientation="vertical" aria-label="Line between the original and projected faces" tabindex="0" hidden></div>
       <div id="original-label" class="split-label" hidden></div>
       <div id="projected-label" class="split-label" hidden></div>
-      <div id="shading-choice"></div>
-      <button id="side-views-button" type="button" class="button"></button>
-      <div id="navigation-ball" role="img" aria-label="Direction of the axes. The View menu has the same views."></div>
+      <div id="navigation-ball" role="img" title="Drag to orbit. Click an axis to look along it." aria-label="Direction of the axes. The View menu has the same views."></div>
       <div id="drag-readout" hidden></div>
       <div id="empty-note" hidden></div>
       <div id="message" role="status" hidden></div>
+      <div id="drop-hint" hidden><span>Drop to add to Parts</span></div>
     </section>
+    <div id="face-tools" role="group" aria-label="Selected faces" hidden></div>
     <aside id="right-panel" aria-label="Settings"></aside>
   </main>
 
-  <footer id="status-bar">
+  <footer id="bottom-bar">
     <span id="status-help"></span>
+    <div id="view-options"></div>
     <span id="status-facts"></span>
   </footer>
 
   <input id="file-picker" type="file" hidden>
-  <dialog id="controls-dialog">
-    <h2>Controls</h2>
-    <dl id="controls-list"></dl>
-    <form method="dialog"><button class="button">Close</button></form>
+  <!-- Every window has a bar with its title, its contents, and a row of buttons.
+       dialogs.js makes the small ones that ask a question. -->
+  <dialog id="controls-dialog" aria-labelledby="controls-title">
+    <header class="dialog-title">
+      <h2 id="controls-title">Controls</h2>
+      <button type="button" class="icon-button" aria-label="Close" title="Close" data-closes-dialog><span class="icon is-close"></span></button>
+    </header>
+    <div class="dialog-contents">
+      <dl id="controls-list"></dl>
+    </div>
+    <footer class="dialog-buttons">
+      <button type="button" class="button is-main" data-closes-dialog autofocus>Done</button>
+    </footer>
   </dialog>
-  <dialog id="shortcuts-dialog">
-    <h2>Keyboard shortcuts</h2>
-    <p class="note">Click a shortcut, then press the new keys. Press Escape to keep the old ones.</p>
-    <div id="shortcuts-list"></div>
-    <form method="dialog" class="dialog-buttons">
-      <button id="reset-shortcuts" type="button" class="button">Reset all</button>
-      <button class="button is-main">Done</button>
+  <dialog id="preferences-dialog" aria-labelledby="preferences-title">
+    <header class="dialog-title">
+      <h2 id="preferences-title">Preferences</h2>
+      <button type="button" class="icon-button" aria-label="Close" title="Close" data-closes-dialog><span class="icon is-close"></span></button>
+    </header>
+    <div class="dialog-columns">
+      <div id="preferences-pages" class="dialog-list" role="group" aria-label="Page"></div>
+      <div id="preferences-page"></div>
+    </div>
+    <p id="preferences-notice" role="status" hidden></p>
+    <footer class="dialog-buttons">
+      <button id="reset-preferences" type="button" class="button">Reset this page</button>
+      <button id="import-preferences" type="button" class="button">Import...</button>
+      <button id="export-preferences" type="button" class="button is-at-start">Export...</button>
+      <button type="button" class="button is-main" data-closes-dialog autofocus>Done</button>
+    </footer>
+  </dialog>
+  <dialog id="export-dialog" aria-labelledby="export-title">
+    <form id="export-form" class="dialog-frame">
+      <header class="dialog-title">
+        <h2 id="export-title">Export</h2>
+        <button type="button" class="icon-button" aria-label="Close" title="Close" data-closes-dialog><span class="icon is-close"></span></button>
+      </header>
+      <div id="export-settings">
+        <div class="export-row"><span>Format</span><div id="export-format"></div></div>
+        <p id="export-note" class="note"></p>
+        <div id="export-options"></div>
+        <p id="export-problem" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-buttons">
+        <button type="button" class="button" data-closes-dialog>Cancel</button>
+        <button class="button is-main" autofocus>Export</button>
+      </footer>
     </form>
   </dialog>
   <script type="module" src="app.js"></script>

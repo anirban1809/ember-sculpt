@@ -6,6 +6,9 @@ struct DrawingSettings {
     var viewMatrix = matrix_identity_float4x4
     var eye = SIMD4<Float>(0, 0, 1, 1)
     var fixedColor = SIMD4<Float>(0, 0, 0, 1)
+    var backgroundBright = SIMD4<Float>(0, 0, 0, 1)
+    var backgroundMiddle = SIMD4<Float>(0, 0, 0, 1)
+    var backgroundDark = SIMD4<Float>(0, 0, 0, 1)
     var shading: Int32 = 0
     var showsChecker: Int32 = 0
     var isFlat: Int32 = 0
@@ -23,8 +26,9 @@ struct DrawingOptions {
     var changeCount: Int
     /// How far across the main view the split line is, from 0 to 1.
     var splitShare: Double
-    /// The index of the part to highlight as selected, or nil for none.
-    var selectedPart: Int?
+    /// The places in the list of the parts to highlight as selected.
+    var selectedParts: Set<Int>
+    var colors: SceneColors
 }
 
 /// Draws the model with Metal, the graphics system built into macOS.
@@ -36,26 +40,19 @@ final class Renderer {
 
     private static let bytesPerPoint = 48
     private static let bytesPerIndex = 4
-    private static let background = SIMD4<Float>(0.262, 0.266, 0.277, 1)
-    private static let uvBackground = SIMD4<Float>(0.125, 0.129, 0.137, 1)
-    /// Light sky blue (#87CEFA), for whatever is selected.
-    private static let selectionColor = SIMD3<Float>(0.53, 0.81, 0.98)
-    /// The selected part gets a light wash, so its own colours still show.
-    private static let selectedPartColor = SIMD4<Float>(selectionColor, 0.25)
-    private static let selectedFacesColor = SIMD4<Float>(selectionColor, 0.55)
-    private static let selectedIslandColor = SIMD4<Float>(selectionColor, 0.45)
 
     /// The graphics card's copy of one item.
     private final class StoredItem {
         var version: Int = -1
-        var layoutVersion: UInt32?
+        /// The engine never uses 0, so it means nothing is stored yet.
+        var layoutVersion: UInt32 = 0
         var points: MTLBuffer?
         var pointCount = 0
         var indexes: [EngineList: MTLBuffer] = [:]
     }
 
+    let device: MTLDevice
     private let engine: Engine
-    private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let surfacePipeline: MTLRenderPipelineState
     private let depthOnlyPipeline: MTLRenderPipelineState
@@ -72,8 +69,8 @@ final class Renderer {
     private let circleItem = StoredItem()
     private let gizmoItem = StoredItem()
 
-    init(engine: Engine, device: MTLDevice) throws {
-        guard let queue = device.makeCommandQueue() else {
+    init(engine: Engine) throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw RendererError.noGraphics
         }
         self.engine = engine
@@ -150,7 +147,7 @@ final class Renderer {
             if item.side == .hidden || stored.version == Int(item.version) {
                 continue
             }
-            let layoutVersion = engine.buildItem(item.index)
+            let layoutVersion = engine.buildItem(item.index, knownLayoutVersion: stored.layoutVersion)
             storePoints(stored, .points)
             storeIndexes(stored, [.highlight])
             if stored.layoutVersion != layoutVersion {
@@ -170,13 +167,6 @@ final class Renderer {
 
     /// Draws every region into the view. `scale` is the pixels per point.
     func draw(in view: MTKView, regions: [ViewRegion], options: DrawingOptions, scale: Double) {
-        guard let pass = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable,
-              let commands = queue.makeCommandBuffer(),
-              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else {
-            return
-        }
-
         let items = engine.readItems()
         updateItems(items)
         engine.buildFloor()
@@ -186,6 +176,16 @@ final class Renderer {
         engine.buildGizmo()
         storePoints(gizmoItem, .linePoints)
 
+        let frame = options.colors.sideViewBackground
+        view.clearColor = MTLClearColor(red: Double(frame.x), green: Double(frame.y), blue: Double(frame.z), alpha: 1)
+        // Asked for last, because macOS only has a few pictures to lend out and
+        // holding one for longer can make the next picture wait.
+        guard let pass = view.currentRenderPassDescriptor,
+              let drawable = view.currentDrawable,
+              let commands = queue.makeCommandBuffer(),
+              let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else {
+            return
+        }
         encoder.setFrontFacing(.counterClockwise)
         for region in regions {
             let box = makePixelBox(region.frame, scale: scale, limit: view.drawableSize)
@@ -212,7 +212,10 @@ final class Renderer {
         return MTLScissorRect(x: Int(left), y: Int(top), width: Int(right - left), height: Int(bottom - top))
     }
 
-    private func startRegion(_ encoder: MTLRenderCommandEncoder, _ box: MTLScissorRect, _ color: SIMD4<Float>) {
+    /// Fills the region with a colour, or with the main view's soft light for nil.
+    private func startRegion(
+        _ encoder: MTLRenderCommandEncoder, _ box: MTLScissorRect, _ color: SIMD4<Float>?, _ colors: SceneColors
+    ) {
         encoder.setViewport(MTLViewport(
             originX: Double(box.x), originY: Double(box.y),
             width: Double(box.width), height: Double(box.height), znear: 0, zfar: 1
@@ -221,7 +224,13 @@ final class Renderer {
         encoder.setRenderPipelineState(backgroundPipeline)
         encoder.setDepthStencilState(noDepth)
         var settings = DrawingSettings()
-        settings.fixedColor = color
+        settings.backgroundBright = colors.backgroundBright
+        settings.backgroundMiddle = colors.backgroundMiddle
+        settings.backgroundDark = colors.backgroundDark
+        if let color {
+            settings.usesFixedColor = 1
+            settings.fixedColor = color
+        }
         use(settings, encoder)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
@@ -238,7 +247,8 @@ final class Renderer {
         _ items: [DrawnItem], _ options: DrawingOptions
     ) {
         let isMainView = view == 0
-        startRegion(encoder, box, Renderer.background)
+        let colors = options.colors
+        startRegion(encoder, box, isMainView ? nil : colors.sideViewBackground, colors)
 
         var base = DrawingSettings()
         base.viewMatrix = engine.readViewMatrix(view: view, aspect: Float(box.width) / Float(box.height))
@@ -264,7 +274,7 @@ final class Renderer {
             drawSurface(encoder, stored, surface, isDepthOnly: options.shading == .wire, depth: surfaceDepth)
 
             if options.shading == .wire {
-                drawIndexed(encoder, stored, .lines, base, SIMD4<Float>(0.75, 0.80, 0.86, 0.7), lineDepth)
+                drawIndexed(encoder, stored, .lines, base, colors.wireShading, lineDepth)
             } else if options.showsWires && item.isActive {
                 let strength: Float = isMainView ? 0.55 : 0.28
                 drawIndexed(encoder, stored, .lines, base, SIMD4<Float>(0.03, 0.03, 0.04, strength), lineDepth)
@@ -273,10 +283,10 @@ final class Renderer {
                 drawIndexed(encoder, stored, .seams, base, SIMD4<Float>(0.95, 0.36, 0.32, 1), lineDepth)
             }
             if stored.indexes[.highlight] != nil {
-                drawIndexed(encoder, stored, .highlight, base, Renderer.selectedFacesColor, lineDepth)
-            } else if item.index == options.selectedPart {
-                // Selected faces already show which part is selected.
-                drawIndexed(encoder, stored, .triangles, base, Renderer.selectedPartColor, lineDepth)
+                drawIndexed(encoder, stored, .highlight, base, colors.selectedFaces, lineDepth)
+            } else if options.selectedParts.contains(item.index) {
+                // Selected faces already show which part they belong to.
+                drawIndexed(encoder, stored, .triangles, base, colors.selectedPart, lineDepth)
             }
         }
         limitToSide(encoder, box, .both, splitShare: options.splitShare)
@@ -303,7 +313,8 @@ final class Renderer {
     }
 
     private func drawUvRegion(_ encoder: MTLRenderCommandEncoder, _ box: MTLScissorRect, _ options: DrawingOptions) {
-        startRegion(encoder, box, Renderer.uvBackground)
+        let colors = options.colors
+        startRegion(encoder, box, colors.uvBackground, colors)
         if uvItem.version != options.changeCount {
             engine.buildUv()
             storePoints(uvItem, .points)
@@ -320,9 +331,9 @@ final class Renderer {
         surface.isFlat = 1
         surface.showsChecker = options.showsUvChecker ? 1 : 0
         drawSurface(encoder, uvItem, surface, isDepthOnly: false, depth: noDepth)
-        drawIndexed(encoder, uvItem, .highlight, base, Renderer.selectedIslandColor, noDepth)
+        drawIndexed(encoder, uvItem, .highlight, base, colors.selectedIsland, noDepth)
         drawIndexed(encoder, uvItem, .lines, base, SIMD4<Float>(0.05, 0.07, 0.10, 0.45), noDepth)
-        drawIndexed(encoder, uvItem, .seams, base, SIMD4<Float>(0.88, 0.93, 0.98, 0.9), noDepth)
+        drawIndexed(encoder, uvItem, .seams, base, colors.uvSeams, noDepth)
     }
 
     private func drawSurface(

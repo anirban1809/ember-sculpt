@@ -5,7 +5,6 @@ const NUMBERS_IN_A_MATRIX = 16;
 
 // These match the list numbers in engine/src/interface.rs.
 export const LISTS = { points: 0, triangles: 1, lines: 2, highlight: 3, seams: 4, linePoints: 5 };
-export const FORMATS = { ember: 0, obj: 1 };
 export const SIDES = { both: 0, left: 1, right: 2, hidden: 3 };
 
 export async function loadEngine(address) {
@@ -26,12 +25,15 @@ class Engine {
 
   // Copies text into the engine's memory, and cleans up after using it.
   withText(text, useText) {
-    const bytes = new TextEncoder().encode(text);
-    // The engine can't reserve zero bytes, so an empty text still gets one.
+    return this.withBytes(new TextEncoder().encode(text), useText);
+  }
+
+  withBytes(bytes, useBytes) {
+    // The engine can't reserve zero bytes, so an empty file still gets one.
     const reservedLength = Math.max(bytes.length, 1);
     const address = this.functions.ember_reserve(reservedLength);
     new Uint8Array(this.functions.memory.buffer, address, bytes.length).set(bytes);
-    const result = useText(address, bytes.length);
+    const result = useBytes(address, bytes.length);
     this.functions.ember_release(address, reservedLength);
     return result;
   }
@@ -50,19 +52,75 @@ class Engine {
     return status === 0;
   }
 
-  open(text, format, isAppend) {
+  open(text, isAppend) {
     const status = this.withText(text, (address, length) => {
-      return this.functions.ember_open(this.app, address, length, format, isAppend);
+      return this.functions.ember_open(this.app, address, length, isAppend);
     });
     return status === 0;
   }
 
-  write(format) {
-    return this.readText(this.functions.ember_write(this.app, format));
+  write() {
+    return this.readText(this.functions.ember_write(this.app));
+  }
+
+  // The formats of other 3D tools: { formats, companionEndings }.
+  readFormats() {
+    return JSON.parse(this.readText(this.functions.ember_describe_formats(this.app)));
+  }
+
+  // Imports every model among the files. Each file is { name, bytes }. The others
+  // are only used if a model needs them, such as the materials of an OBJ file.
+  // Throws an error if a file is so damaged that the engine had to give up on it.
+  importFiles(files) {
+    for (const file of files) {
+      this.withText(file.name, (name, nameLength) => {
+        return this.withBytes(file.bytes, (address, length) => {
+          return this.functions.ember_give_file(this.app, name, nameLength, address, length);
+        });
+      });
+    }
+    return this.functions.ember_import_given(this.app) === 0;
+  }
+
+  // Returns a list of { name, bytes }: the model, followed by any files that
+  // belong beside it. Returns null if it failed. The state's message says why.
+  // `choices` has the value of each control, by the control's id.
+  exportFiles(ending, name, choices) {
+    const lines = [ending, name];
+    for (const [id, value] of Object.entries(choices)) {
+      lines.push(`${id} ${value}`);
+    }
+    const status = this.withText(lines.join("\n"), (address, length) => {
+      return this.functions.ember_export(this.app, address, length);
+    });
+    if (status !== 0) {
+      return null;
+    }
+    const files = [];
+    const count = this.functions.ember_exported_count(this.app);
+    for (let index = 0; index < count; index += 1) {
+      const fileName = this.readText(this.functions.ember_exported_name(this.app, index));
+      const address = this.functions.ember_exported(this.app, index);
+      const length = this.functions.ember_exported_length(this.app, index);
+      // A copy, because the engine's memory may move.
+      const bytes = new Uint8Array(this.functions.memory.buffer, address, length).slice();
+      files.push({ name: fileName, bytes: bytes });
+    }
+    return files;
   }
 
   readState() {
     return JSON.parse(this.readText(this.functions.ember_describe(this.app)));
+  }
+
+  // What the gizmo drag in progress has done, or null when there is none.
+  // Quick enough to use for every picture, unlike readState.
+  readDrag() {
+    const length = this.functions.ember_describe_drag(this.app);
+    if (length === 0) {
+      return null;
+    }
+    return JSON.parse(this.readText(length));
   }
 
   // ----- Drawing -----
@@ -82,8 +140,8 @@ class Engine {
     return items;
   }
 
-  buildItem(index) {
-    this.functions.ember_build_item(this.app, index);
+  buildItem(index, knownLayoutVersion) {
+    this.functions.ember_build_item(this.app, index, knownLayoutVersion);
     return this.functions.ember_item_layout_version(this.app, index);
   }
 
@@ -146,16 +204,18 @@ class Engine {
     this.functions.ember_pointer_down(this.app, x, y, isMainButton, keys);
   }
 
+  // Returns true if the views must be drawn again.
   pointerMove(x, y, keys) {
-    this.functions.ember_pointer_move(this.app, x, y, keys);
+    return this.functions.ember_pointer_move(this.app, x, y, keys) !== 0;
   }
 
   pointerUp() {
     this.functions.ember_pointer_up(this.app);
   }
 
+  // Returns true if the views must be drawn again.
   pointerLeave() {
-    this.functions.ember_pointer_leave(this.app);
+    return this.functions.ember_pointer_leave(this.app) !== 0;
   }
 
   orbit(across, down) {
@@ -173,8 +233,14 @@ class Engine {
     return [numbers.slice(0, 3), numbers.slice(3, 6), numbers.slice(6, 9)];
   }
 
-  zoom(factor) {
-    this.functions.ember_zoom(this.app, factor);
+  // Keeps what is at `place` where it is on screen. If `place` is null, this
+  // zooms toward the middle of the view.
+  zoom(factor, place) {
+    if (place === null) {
+      this.functions.ember_zoom(this.app, factor);
+    } else {
+      this.functions.ember_zoom_at(this.app, factor, place.x, place.y);
+    }
   }
 
   setUvViewSize(width, height) {
@@ -193,7 +259,12 @@ class Engine {
     this.functions.ember_uv_pointer_up(this.app);
   }
 
-  uvZoom(factor) {
-    this.functions.ember_uv_zoom(this.app, factor);
+  // Works like zoom().
+  uvZoom(factor, place) {
+    if (place === null) {
+      this.functions.ember_uv_zoom(this.app, factor);
+    } else {
+      this.functions.ember_uv_zoom_at(this.app, factor, place.x, place.y);
+    }
   }
 }

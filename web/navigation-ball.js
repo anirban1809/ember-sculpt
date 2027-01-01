@@ -6,20 +6,23 @@ const SIZE = 92;
 const MIDDLE = SIZE / 2;
 // How far the ends of the axes are from the middle.
 const REACH = 33;
-const END_RADIUS = 9;
+const END_RADIUS = 8;
+// The ends without a letter are smaller, until the pointer is on them.
+const PLAIN_END_RADIUS = 4.5;
 // Moving less than this still counts as a click.
 const LONGEST_CLICK = 3;
 // An axis this close to pointing at the viewer is already being looked along.
 const STRAIGHT_ON = 0.999;
 
+const AXIS_NAMES = ["x", "y", "z"];
 // `axis` is 0 for X, 1 for Y and 2 for Z. `view` is what clicking it shows.
 const ENDS = [
-  { label: "X", axis: 0, direction: 1, view: "right", color: "#e0565b" },
-  { label: "Y", axis: 1, direction: 1, view: "back", color: "#83b83f" },
-  { label: "Z", axis: 2, direction: 1, view: "top", color: "#4f8fe6" },
-  { label: "-X", axis: 0, direction: -1, view: "left", color: "#e0565b" },
-  { label: "-Y", axis: 1, direction: -1, view: "front", color: "#83b83f" },
-  { label: "-Z", axis: 2, direction: -1, view: "bottom", color: "#4f8fe6" },
+  { label: "X", axis: 0, direction: 1, view: "right" },
+  { label: "Y", axis: 1, direction: 1, view: "back" },
+  { label: "Z", axis: 2, direction: 1, view: "top" },
+  { label: "-X", axis: 0, direction: -1, view: "left" },
+  { label: "-Y", axis: 1, direction: -1, view: "front" },
+  { label: "-Z", axis: 2, direction: -1, view: "bottom" },
 ];
 
 function makeShape(kind, values) {
@@ -47,19 +50,15 @@ export class NavigationBall {
   }
 
   makeEnd(end) {
-    const holder = makeShape("g", {});
     const isPositive = end.direction === 1;
-    const line = makeShape("line", { x1: MIDDLE, y1: MIDDLE, stroke: end.color, "stroke-width": 2.5 });
+    // The style sheet has the colours, because they differ between the themes.
+    const holder = makeShape("g", { class: `ball-end is-${AXIS_NAMES[end.axis]}` });
+    holder.classList.toggle("is-negative", !isPositive);
+    const line = makeShape("line", { x1: MIDDLE, y1: MIDDLE });
     if (isPositive) {
       holder.append(line);
     }
-    const circle = makeShape("circle", {
-      r: END_RADIUS,
-      stroke: end.color,
-      "stroke-width": 1.5,
-      fill: end.color,
-      "fill-opacity": isPositive ? 1 : 0.22,
-    });
+    const circle = makeShape("circle", { r: isPositive ? END_RADIUS : PLAIN_END_RADIUS });
     const text = makeShape("text", { class: isPositive ? "ball-letter" : "ball-letter is-negative" });
     text.textContent = end.label;
     holder.append(circle, text);
@@ -85,7 +84,7 @@ export class NavigationBall {
       text.setAttribute("x", place.x);
       text.setAttribute("y", place.y);
       holder.setAttribute("opacity", 0.8 + 0.2 * place.nearness);
-      holder.setAttribute("class", isHovered ? "is-hovered" : "");
+      this.markHovered(place.index, isHovered);
       this.picture.append(holder);
     }
   }
@@ -106,8 +105,15 @@ export class NavigationBall {
   showHovered(place) {
     this.hovered = place === null ? null : place.index;
     for (let index = 0; index < this.shapes.length; index += 1) {
-      this.shapes[index].holder.setAttribute("class", index === this.hovered ? "is-hovered" : "");
+      this.markHovered(index, index === this.hovered);
     }
+  }
+
+  markHovered(index, isHovered) {
+    const { holder, circle } = this.shapes[index];
+    const isBig = isHovered || ENDS[index].direction === 1;
+    circle.setAttribute("r", isBig ? END_RADIUS : PLAIN_END_RADIUS);
+    holder.classList.toggle("is-hovered", isHovered);
   }
 
   connectPointer() {

@@ -13,7 +13,12 @@ let package = Package(
         .executableTarget(
             name: "EmberModel",
             dependencies: ["EmberEngine"],
-            linkerSettings: [.unsafeFlags([engineLibrary])]
+            linkerSettings: [
+                .unsafeFlags([engineLibrary]),
+                // Assimp, inside the engine, needs these two parts of macOS.
+                .linkedLibrary("c++"),
+                .linkedLibrary("z"),
+            ]
         ),
     ]
 )

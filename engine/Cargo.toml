@@ -11,8 +11,33 @@ name = "ember_engine"
 # rlib: lets the tests in the tests folder use the engine.
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[dependencies]
+# Reads and writes the common 3D formats. Written in Rust, so the Mac app and the
+# web app both use it. The exact version is fixed because the crate is young.
+baozi = { version = "=0.4.0", default-features = false, features = [
+    "postprocess",
+    "format-gltf", "format-fbx", "format-obj", "format-stl", "format-ply",
+    "format-3mf", "format-collada", "format-usd",
+    "export-gltf", "export-obj", "export-stl", "export-ply", "export-3mf", "export-usd",
+] }
+
+# Adds the formats that only Assimp knows. It is written in C++, which Rust can't
+# build for the web, so the web app goes without them.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+baozi = { version = "=0.4.0", default-features = false, features = ["fs"] }
+asset-importer = { version = "0.9.0", features = ["export", "static-link"] }
+
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
+
+# For the web app, where a smaller file means a faster start. Reading files can
+# be a little slower, so the libraries are made small. The engine stays fast.
+[profile.web]
+inherits = "release"
 panic = "abort"
+strip = true
+
+[profile.web.package."*"]
+opt-level = "s"

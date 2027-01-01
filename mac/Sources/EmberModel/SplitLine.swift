@@ -14,11 +14,11 @@ struct SplitLine: View {
     @State private var isHovered = false
 
     /// Wider than the line itself, so it is easy to grab.
-    private static let grabWidth = 13.0
-    private static let labelGap = 10.0
-    private static let labelWidth = 200.0
-    private static let labelHeight = 22.0
-    private static let labelBottom = 12.0
+    private static var grabWidth: Double { scaled(13.0) }
+    private static var labelGap: Double { scaled(10.0) }
+    private static var labelWidth: Double { scaled(200.0) }
+    private static var labelHeight: Double { scaled(22.0) }
+    private static var labelBottom: Double { scaled(12.0) }
     private static let keyStep = 0.02
     static let coordinateSpace = "views"
 
@@ -37,10 +37,10 @@ struct SplitLine: View {
     }
 
     private var line: some View {
-        let color = isHovered ? Theme.accentLight : Color.white.opacity(0.9)
+        let color = isHovered ? Theme.accent : Theme.splitLine
         return ZStack {
             color.frame(width: 1)
-            Capsule().fill(color).frame(width: 5, height: 36)
+            Capsule().fill(color).frame(width: scaled(5), height: scaled(36))
         }
         .frame(width: SplitLine.grabWidth, height: frame.height)
         .contentShape(Rectangle())

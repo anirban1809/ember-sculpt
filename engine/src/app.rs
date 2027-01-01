@@ -3,10 +3,12 @@
 
 use crate::camera::{Camera, Ray, VIEW_MAIN};
 use crate::document::{Document, History, Part};
-use crate::gizmo::{self, Change, Gizmo, GizmoDrag, GizmoKind, Handle};
+use crate::exchange::{ExportedFile, GivenFile};
+use crate::gizmo::{self, Change, Gizmo, GizmoDrag, GizmoKind, Handle, SnapSteps};
 use crate::grid::{self, FloorView, Grid};
 use crate::mesh::{Hit, HitSides, Mesh, Neighbours, UvMap};
 use crate::render::{self, Buffers, ColorBy, Layout};
+use crate::scene_colors::{self, SceneColors};
 use crate::sculpt::{apply_dab, Brush, BrushKind, Dab, Grab};
 use crate::vector::{vec3, Placement, Vec3};
 use std::collections::HashMap;
@@ -71,8 +73,31 @@ struct Stroke {
 
 /// What a gizmo changes, and how it was before the drag.
 enum GizmoTarget {
-    Part { start: Placement, center: Vec3 },
+    Parts(Vec<MovedPart>),
     Faces { points: Vec<usize>, starts: Vec<Vec3> },
+}
+
+/// A part that a gizmo drag moves, and how it was before the drag.
+struct MovedPart {
+    index: usize,
+    start: Placement,
+    /// The middle of the part, in its own space.
+    center: Vec3,
+}
+
+/// How well the faces of a mesh are shaped.
+#[derive(Clone, Copy)]
+pub struct FaceSummary {
+    pub four_sided: usize,
+    /// From 0 to 1, where 1 is a perfect square.
+    pub average_quality: f32,
+}
+
+/// A summary, with the version of the part it was worked out for.
+struct KnownSummary {
+    part_id: u32,
+    version: u32,
+    summary: FaceSummary,
 }
 
 /// The pan and zoom of the flat UV view.
@@ -100,9 +125,10 @@ pub struct App {
     /// True when the gizmo follows the part's own axes instead of the scene's.
     pub uses_part_axes: bool,
     pub is_selecting_faces: bool,
-    /// True once the user has picked the active part. There is always an
-    /// active part to work on, but it only shows as selected after a pick.
-    pub is_part_selected: bool,
+    /// The ids of the parts the user has picked. There is always an active part
+    /// to work on, but it only shows as selected after a pick. This list is
+    /// either empty or includes the active part.
+    pub picked_parts: Vec<u32>,
     /// One entry per face of the active part.
     pub selected_faces: Vec<bool>,
     pub brush: Brush,
@@ -113,6 +139,10 @@ pub struct App {
     pub uv_view: UvView,
     /// The floor grid. It belongs to the screen, so it isn't saved or undone.
     pub grid: Grid,
+    /// The even steps of a gizmo drag while Control is held.
+    pub snap_steps: SnapSteps,
+    /// Chosen by the theme. They belong to the screen too.
+    pub scene_colors: SceneColors,
     pub message: String,
     /// Goes up with every change, so the apps know when to save or refresh.
     pub change_count: u32,
@@ -132,11 +162,16 @@ pub struct App {
     versions: HashMap<u32, Versions>,
     next_version: u32,
     layouts: HashMap<u32, Layout>,
+    known_summary: Option<KnownSummary>,
 
     pub buffers: Buffers,
     pub line_points: Vec<f32>,
     pub matrix: [f32; 16],
     pub text: String,
+    /// The files handed over for the next import.
+    pub given_files: Vec<GivenFile>,
+    /// The files made by the last export.
+    pub exported: Vec<ExportedFile>,
 }
 
 impl Default for App {
@@ -149,7 +184,7 @@ impl Default for App {
             tool: Tool::Select,
             uses_part_axes: false,
             is_selecting_faces: false,
-            is_part_selected: false,
+            picked_parts: Vec::new(),
             selected_faces: Vec::new(),
             brush: Brush::default(),
             color_by: ColorBy::Material,
@@ -165,6 +200,8 @@ impl Default for App {
                 last_pointer: (0.0, 0.0),
             },
             grid: Grid::default(),
+            snap_steps: SnapSteps::default(),
+            scene_colors: scene_colors::DARK,
             message: String::new(),
             change_count: 0,
             drag: None,
@@ -178,10 +215,13 @@ impl Default for App {
             versions: HashMap::new(),
             next_version: 1,
             layouts: HashMap::new(),
+            known_summary: None,
             buffers: Buffers::default(),
             line_points: Vec::new(),
             matrix: [0.0; 16],
             text: String::new(),
+            given_files: Vec::new(),
+            exported: Vec::new(),
         }
     }
 }
@@ -194,26 +234,29 @@ impl App {
         self.history = History::default();
         self.new_cage = None;
         self.color_by = ColorBy::Material;
-        self.is_part_selected = false;
+        self.picked_parts.clear();
         self.clear_selection();
         self.frame_everything();
         self.redraw_everything();
     }
 
-    /// Adds the parts of another document to this one.
-    pub fn append(&mut self, other: Document) {
-        self.history.record("Append", &self.document);
-        for part in other.parts {
-            let name = self.document.unused_name(&part.name);
-            let index = self.document.add_part(&name, Mesh::default());
-            let added = &mut self.document.parts[index];
-            added.mesh = part.mesh;
-            added.placement = part.placement;
-            added.material = part.material;
-            added.is_visible = part.is_visible;
-        }
+    /// Adds the parts of another document to this one. `step_name` is what the
+    /// undo history calls it.
+    pub fn append(&mut self, other: Document, step_name: &str) {
+        self.history.record(step_name, &self.document);
+        self.document.take_parts(other);
+        // A new cage belongs to the part that was active before.
+        self.new_cage = None;
+        self.picked_parts.clear();
         self.clear_selection();
         self.redraw_everything();
+    }
+
+    /// Adds the parts of an imported file, and moves the camera so they can be
+    /// seen. Other tools may have made them far away, or much larger or smaller.
+    pub fn add_imported(&mut self, imported: Document) {
+        self.append(imported, "Import");
+        self.frame_everything();
     }
 
     pub fn frame_everything(&mut self) {
@@ -241,6 +284,82 @@ impl App {
         self.new_cage = None;
         self.clear_selection();
         self.redraw_everything();
+    }
+
+    /// Makes one part active and picks only that part.
+    pub fn pick_part(&mut self, index: usize) {
+        self.choose_part(index);
+        self.picked_parts = self.document.active().map(|part| part.id).into_iter().collect();
+    }
+
+    /// Picks one more part, or lets go of it if it was already picked.
+    fn pick_or_let_go(&mut self, index: usize) {
+        let id = self.document.parts[index].id;
+        if !self.picked_parts.contains(&id) {
+            self.picked_parts.push(id);
+            self.choose_part(index);
+            return;
+        }
+        self.picked_parts.retain(|picked_id| *picked_id != id);
+        self.keep_active_part_picked();
+    }
+
+    /// Call this after parts were removed or let go of. It forgets picked parts
+    /// that no longer exist, and makes sure that the active part is a picked one.
+    pub fn keep_active_part_picked(&mut self) {
+        let parts = &self.document.parts;
+        self.picked_parts.retain(|id| parts.iter().any(|part| part.id == *id));
+        if self.is_part_selected() {
+            return;
+        }
+        let Some(last_id) = self.picked_parts.last() else {
+            return;
+        };
+        if let Some(index) = parts.iter().position(|part| part.id == *last_id) {
+            self.choose_part(index);
+        }
+    }
+
+    /// True if the user has picked the active part.
+    pub fn is_part_selected(&self) -> bool {
+        self.document.active().is_some_and(|part| self.picked_parts.contains(&part.id))
+    }
+
+    /// The places of the picked parts in the list.
+    pub fn picked_indexes(&self) -> Vec<usize> {
+        let mut indexes = Vec::new();
+        for (index, part) in self.document.parts.iter().enumerate() {
+            if self.picked_parts.contains(&part.id) {
+                indexes.push(index);
+            }
+        }
+        indexes
+    }
+
+    /// The parts that tools for whole parts change: every picked part, or the
+    /// active part when none is picked.
+    pub fn parts_to_change(&self) -> Vec<usize> {
+        let picked = self.picked_indexes();
+        if picked.is_empty() && self.document.active().is_some() {
+            return vec![self.document.active_part];
+        }
+        picked
+    }
+
+    /// Describes the active part's faces. The answer is remembered until the part
+    /// changes, because working it out is slow for big meshes.
+    pub fn active_face_summary(&mut self) -> Option<FaceSummary> {
+        let part = self.document.active()?;
+        let part_id = part.id;
+        let version = self.item_version(self.document.active_part);
+        if let Some(known) = &self.known_summary {
+            if known.part_id == part_id && known.version == version {
+                return Some(known.summary);
+            }
+        }
+        let summary = summarize_faces(&part.mesh);
+        self.known_summary = Some(KnownSummary { part_id, version, summary });
+        Some(summary)
     }
 
     /// Swaps the active part's mesh for a new one.
@@ -338,8 +457,10 @@ impl App {
         index == self.document.active_part || index == self.document.parts.len()
     }
 
-    /// Fills `buffers` with everything needed to draw one item.
-    pub fn build_item(&mut self, index: usize) {
+    /// Fills `buffers` with everything needed to draw one item. The triangle,
+    /// line and seam lists are left out when `known_layout_version` is still the
+    /// newest one, because they are the slowest part and rarely change.
+    pub fn build_item(&mut self, index: usize, known_layout_version: u32) {
         let id = self.item_id(index);
         let is_active_part = index == self.document.active_part;
         let is_new_cage = index == self.document.parts.len();
@@ -361,7 +482,12 @@ impl App {
 
         let shows_selection = is_active_part && self.selected_faces.len() == part.mesh.face_count();
         let selected = if shows_selection { Some(self.selected_faces.as_slice()) } else { None };
-        render::fill_buffers(&part, &self.layouts[&id], color_by, selected, &mut self.buffers);
+        let layout = &self.layouts[&id];
+        render::fill_points(&part, layout, color_by, &mut self.buffers);
+        render::fill_highlight(&part.mesh, layout, selected, &mut self.buffers);
+        if layout.version != known_layout_version {
+            render::fill_layout_lists(&part.mesh, layout, &mut self.buffers);
+        }
     }
 
     pub fn build_uv(&mut self) {
@@ -381,13 +507,11 @@ impl App {
             distance: self.camera.distance,
             far: self.camera.far_distance(),
         };
-        self.line_points = grid::floor_lines(&self.grid, low.z - 0.005, &view);
+        self.line_points = grid::floor_lines(&self.grid, low.z - 0.005, &view, &self.scene_colors);
     }
 
     /// The brush circle, and its mirror image when mirroring is on.
     pub fn build_brush_circle(&mut self) {
-        const MAIN_COLOR: [f32; 3] = [0.92, 0.95, 1.0];
-        const MIRROR_COLOR: [f32; 3] = [0.45, 0.62, 0.80];
         self.line_points.clear();
         if self.workspace != Workspace::Sculpt {
             return;
@@ -398,36 +522,36 @@ impl App {
         // Lifted slightly, so the surface doesn't hide it.
         let lift = radius * 0.04;
         let converter = part.placement.converter();
+        let colors = self.scene_colors;
         let mut add = |point: Vec3, normal: Vec3, color: [f32; 3]| {
             let normal = converter.normal_to_scene(normal);
             let center = converter.point_to_scene(point) + normal * lift;
             render::add_circle(&mut self.line_points, center, normal, radius, color);
         };
         if self.brush.is_mirrored {
-            add(hit.point.mirrored_x(), hit.normal.mirrored_x(), MIRROR_COLOR);
+            add(hit.point.mirrored_x(), hit.normal.mirrored_x(), colors.mirrored_circle);
         }
-        add(hit.point, hit.normal, MAIN_COLOR);
+        add(hit.point, hit.normal, colors.brush_circle);
     }
 
     /// The move, rotate or scale handles, as triangles.
     pub fn build_gizmo(&mut self) {
         self.line_points.clear();
-        let Some(gizmo) = self.gizmo() else {
+        if let Some(Drag::Gizmo { drag, .. }) = &self.drag {
+            gizmo::draw(&mut self.line_points, &self.camera, &self.scene_colors, &drag.start, None, Some(drag));
             return;
-        };
-        let drag = match &self.drag {
-            Some(Drag::Gizmo { drag, .. }) => Some(drag),
-            _ => None,
-        };
-        gizmo::draw(&mut self.line_points, &self.camera, &gizmo, self.hovered_handle, drag);
+        }
+        if let Some(gizmo) = self.gizmo() {
+            gizmo::draw(&mut self.line_points, &self.camera, &self.scene_colors, &gizmo, self.hovered_handle, None);
+        }
     }
 
     /// The outline of the UV square, with fainter lines at every quarter.
     pub fn build_uv_frame(&mut self) {
-        const OUTLINE: [f32; 3] = [0.55, 0.57, 0.61];
-        const FAINT: [f32; 3] = [0.21, 0.215, 0.23];
+        let outline = self.scene_colors.uv_outline;
+        let faint = self.scene_colors.uv_quarters;
         self.line_points.clear();
-        for (quarter, color) in [(1, FAINT), (2, FAINT), (3, FAINT), (0, OUTLINE), (4, OUTLINE)] {
+        for (quarter, color) in [(1, faint), (2, faint), (3, faint), (0, outline), (4, outline)] {
             let offset = quarter as f32 * 0.25;
             render::add_line(&mut self.line_points, vec3(offset, 0.0, 0.0), vec3(offset, 1.0, 0.0), color);
             render::add_line(&mut self.line_points, vec3(0.0, offset, 0.0), vec3(1.0, offset, 0.0), color);
@@ -493,24 +617,26 @@ impl App {
     }
 
     /// `keys` works as in `pointer_down`, so snapping can start during a drag.
-    pub fn pointer_move(&mut self, x: f32, y: f32, keys: u32) {
+    /// Returns true if the views must be drawn again.
+    pub fn pointer_move(&mut self, x: f32, y: f32, keys: u32) -> bool {
         let step = (x - self.pointer_last.0, y - self.pointer_last.1);
         self.pointer_last = (x, y);
         // Taken out while it is used, so the rest of the app can be changed.
         let Some(mut drag) = self.drag.take() else {
-            self.update_hover(x, y);
-            return;
+            return self.update_hover(x, y);
         };
         match &mut drag {
             Drag::Orbit => self.camera.orbit(step.0, step.1),
             Drag::Pan => self.camera.pan(step.0, step.1),
             Drag::Stroke(stroke) => self.continue_stroke(stroke, x, y),
             Drag::Gizmo { drag, target } => {
-                drag.follow(&self.camera, x, y, keys & CONTROL_KEY != 0);
+                let steps = if keys & CONTROL_KEY != 0 { Some(self.snap_steps) } else { None };
+                drag.follow(&self.camera, x, y, steps);
                 self.apply_gizmo(drag, target);
             }
         }
         self.drag = Some(drag);
+        true
     }
 
     pub fn pointer_up(&mut self) {
@@ -522,11 +648,27 @@ impl App {
         self.finish_drag();
     }
 
+    /// Zooms toward whatever is under a point on screen. Over empty space, it
+    /// zooms toward the place there that is as far away as the camera's target.
+    pub fn zoom_at(&mut self, factor: f32, x: f32, y: f32) {
+        let place = match self.find_part_at(x, y) {
+            Some((index, hit)) => self.document.parts[index].placement.converter().point_to_scene(hit.point),
+            None => self.camera.place_at_target_depth(x, y),
+        };
+        self.camera.zoom_toward(place, factor);
+    }
+
     /// Ends a drag where it is. Commands do this first, so that Undo in the
     /// middle of a drag can't be overwritten by the next pointer movement.
     pub fn finish_drag(&mut self) {
-        if let Some(Drag::Stroke(_)) = self.drag {
-            // Sculpting can turn smooth areas sharp, so work out the edges again.
+        let has_changed_faces = match &self.drag {
+            Some(Drag::Stroke(_)) => true,
+            Some(Drag::Gizmo { target: GizmoTarget::Faces { .. }, .. }) => self.unrecorded_drag.is_none(),
+            _ => false,
+        };
+        if has_changed_faces {
+            // Smooth areas can turn sharp, so work out the edges again. Doing
+            // this during the drag would slow it down.
             if let Some(part) = self.document.active() {
                 let id = part.id;
                 self.layouts.remove(&id);
@@ -569,15 +711,19 @@ impl App {
         let Some((index, hit)) = self.find_part_at(x, y) else {
             // A click on empty space lets go of the part, unless Shift adds to the selection.
             if !keep_others {
-                self.is_part_selected = false;
+                self.picked_parts.clear();
             }
             return;
         };
-        self.choose_part(index);
-        self.is_part_selected = true;
         if !self.is_selecting_faces {
+            if keep_others {
+                self.pick_or_let_go(index);
+            } else {
+                self.pick_part(index);
+            }
             return;
         }
+        self.pick_part(index);
         let was_selected = self.selected_faces[hit.face];
         if !keep_others {
             self.clear_selection();
@@ -651,7 +797,7 @@ impl App {
             let starts = points.iter().map(|point| part.mesh.positions[*point]).collect();
             GizmoTarget::Faces { points, starts }
         } else {
-            GizmoTarget::Part { start: part.placement, center: self.selection_center(part) }
+            GizmoTarget::Parts(self.parts_to_change().into_iter().map(|index| self.moved_part(index)).collect())
         };
         self.unrecorded_drag = Some(match gizmo.kind {
             GizmoKind::Move => "Move",
@@ -659,6 +805,12 @@ impl App {
             GizmoKind::Scale => "Scale",
         });
         Some(Drag::Gizmo { drag, target })
+    }
+
+    fn moved_part(&self, index: usize) -> MovedPart {
+        let part = &self.document.parts[index];
+        let (low, high) = part.mesh.bounds();
+        MovedPart { index, start: part.placement, center: (low + high) * 0.5 }
     }
 
     /// Describes the gizmo drag in progress. Empty when there is none.
@@ -687,14 +839,19 @@ impl App {
             return;
         }
         self.record_drag();
-        let Some(part) = self.document.active_mut() else {
-            return;
-        };
         match target {
-            GizmoTarget::Part { start, center } => {
-                part.placement = changed_placement(start, *center, &drag.start, &drag.change);
+            GizmoTarget::Parts(moved_parts) => {
+                for moved in moved_parts {
+                    let part = &mut self.document.parts[moved.index];
+                    part.placement = changed_placement(&moved.start, moved.center, &drag.start, &drag.change);
+                    let id = part.id;
+                    self.mark_changed(id);
+                }
             }
             GizmoTarget::Faces { points, starts } => {
+                let Some(part) = self.document.active_mut() else {
+                    return;
+                };
                 let converter = part.placement.converter();
                 let mesh = Rc::make_mut(&mut part.mesh);
                 for (point, start) in points.iter().zip(starts) {
@@ -702,8 +859,6 @@ impl App {
                     mesh.positions[*point] = converter.point_to_part(moved);
                 }
                 mesh.update_normals();
-                let id = part.id;
-                self.layouts.remove(&id);
             }
         }
         self.redraw_active();
@@ -726,18 +881,25 @@ impl App {
         self.camera.scene_size_of_point(place) * size_points
     }
 
-    pub fn update_hover(&mut self, x: f32, y: f32) {
+    /// Finds what is under the pointer. Returns true if that changes the picture.
+    pub fn update_hover(&mut self, x: f32, y: f32) -> bool {
+        let old_handle = self.hovered_handle;
+        let had_brush_circle = self.hover.is_some();
         self.hovered_handle = self.gizmo().and_then(|gizmo| gizmo.handle_at(&self.camera, x, y));
         if self.workspace != Workspace::Sculpt {
             self.hover = None;
-            return;
+        } else {
+            self.hover = self.active_hit(x, y).map(|hit| (hit, self.brush_radius_at(&hit, self.brush.size_points)));
         }
-        self.hover = self.active_hit(x, y).map(|hit| (hit, self.brush_radius_at(&hit, self.brush.size_points)));
+        self.hovered_handle != old_handle || had_brush_circle || self.hover.is_some()
     }
 
-    pub fn clear_hover(&mut self) {
+    /// Returns true if the views must be drawn again.
+    pub fn clear_hover(&mut self) -> bool {
+        let had_something = self.hover.is_some() || self.hovered_handle.is_some();
         self.hover = None;
         self.hovered_handle = None;
+        had_something
     }
 
     fn start_stroke(&mut self, x: f32, y: f32, has_shift: bool, has_control: bool) -> Option<Drag> {
@@ -887,6 +1049,15 @@ impl App {
         self.uv_view.height = (self.uv_view.height * factor).clamp(0.02, 6.0);
     }
 
+    /// Zooms while the place under a point on screen stays where it is.
+    pub fn uv_zoom_at(&mut self, factor: f32, x: f32, y: f32) {
+        let before = self.uv_place(x, y);
+        self.uv_zoom(factor);
+        let after = self.uv_place(x, y);
+        self.uv_view.center[0] += before[0] - after[0];
+        self.uv_view.center[1] += before[1] - after[1];
+    }
+
     /// Moves every corner of the selected island. The change is given each
     /// corner's position and the middle of the island.
     pub fn change_island(&mut self, change: impl Fn([f32; 2], [f32; 2]) -> [f32; 2]) {
@@ -920,7 +1091,7 @@ impl App {
 const LONGEST_CLICK_POINTS: f32 = 4.0;
 const TWIST_RADIANS_PER_POINT: f32 = 0.012;
 
-/// Changes a whole part. `center` is the pivot in the part's own space.
+/// Changes a whole part. `center` is the middle of the part, in its own space.
 fn changed_placement(start: &Placement, center: Vec3, gizmo: &Gizmo, change: &Change) -> Placement {
     let mut placement = *start;
     match change {
@@ -936,9 +1107,10 @@ fn changed_placement(start: &Placement, center: Vec3, gizmo: &Gizmo, change: &Ch
     }
     placement.scale = placement.scale.max(vec3(SMALLEST_SCALE, SMALLEST_SCALE, SMALLEST_SCALE));
     // Scaling happens around the part's origin. Shift it back, so the middle of
-    // the gizmo stays where it was.
-    let moved_pivot = placement.converter().point_to_scene(center);
-    placement.position = placement.position + gizmo.pivot - moved_pivot;
+    // the part stays where it was.
+    let middle_before = start.converter().point_to_scene(center);
+    let middle_after = placement.converter().point_to_scene(center);
+    placement.position = placement.position + middle_before - middle_after;
     placement
 }
 
@@ -954,6 +1126,19 @@ fn changed_point(point: Vec3, gizmo: &Gizmo, change: &Change) -> Vec3 {
         }
         Change::Resize(factor) => gizmo.pivot + from_pivot * *factor,
     }
+}
+
+fn summarize_faces(mesh: &Mesh) -> FaceSummary {
+    let mut four_sided = 0;
+    let mut quality_sum = 0.0;
+    for face in 0..mesh.face_count() {
+        if mesh.face(face).len() == 4 {
+            four_sided += 1;
+        }
+        quality_sum += render::face_quality(mesh, face);
+    }
+    let average_quality = quality_sum / mesh.face_count().max(1) as f32;
+    FaceSummary { four_sided, average_quality }
 }
 
 fn brush_title(kind: BrushKind) -> String {

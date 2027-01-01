@@ -1,26 +1,25 @@
 // Starts the web app and connects its pieces: the engine, the drawing, the
 // panels, the menus, the pointer and the keyboard.
 
-import { FORMATS, loadEngine } from "./engine.js";
+import { loadEngine } from "./engine.js";
 import { Renderer, SHADING } from "./renderer.js";
-import { button, element, formatCount, group, refreshControls } from "./controls.js";
+import { button, element, formatCount, refreshControls, refreshDraggedControls } from "./controls.js";
+import { askForName, askToChoose, connectCloseButtons } from "./dialogs.js";
+import { connectExportDialog, showExportDialog } from "./export-dialog.js";
 import { buildPanels } from "./panels.js";
-import { buildMenuBar } from "./menus.js";
+import { buildMenuBar, connectMenus } from "./menus.js";
 import { NavigationBall } from "./navigation-ball.js";
-import {
-  connectShortcutsDialog, findAction, KEYS_USED_BY_CONTROLS, loadShortcuts, readKeys, shortcutText, showShortcutsDialog,
-  withShortcut,
-} from "./shortcuts.js";
-import { download, listSavedNames, loadFromBrowser, pickFile, readLastDocumentName, saveInBrowser } from "./storage.js";
+import { groupPickedParts, resetPartsList } from "./parts-list.js";
+import { onPreferenceChange, readPreference } from "./preferences.js";
+import { connectPreferencesDialog, refreshPreferences, showPreferences } from "./preferences-dialog.js";
+import { findAction, KEYS_USED_BY_CONTROLS, loadShortcuts, readKeys, shortcutText } from "./shortcuts.js";
+import { download, listSavedNames, loadFromBrowser, pickFile, pickFiles, readFiles, readLastDocumentName, saveInBrowser } from "./storage.js";
+import { chooseTheme, onThemeChange, readChosenTheme, readShownTheme, THEME_CHOICES } from "./theme.js";
 
 const WORKSPACES = [["model", "Model"], ["sculpt", "Sculpt"], ["topology", "Topology"], ["uv", "UV Layout"]];
-const SIDE_VIEWS = [[1, "Front"], [2, "Right"], [3, "Top"]];
-const SIDE_VIEW_WIDTH = 230;
-// Below this width the side views would squeeze the main view too much.
-const NARROWEST_WITH_SIDE_VIEWS = 760;
 const MESSAGE_SECONDS = 5;
 const SIDE_VIEWS_KEY = "ember-model-shows-side-views";
-const NAVIGATION_BALL_WIDTH = 92;
+const GRID_KEY = "ember-model-grid";
 // The ending downloaded documents get.
 const DOCUMENT_ENDING = ".siri";
 // Endings the file picker offers for documents. Older documents were saved as .ember.
@@ -54,8 +53,10 @@ const settings = {
   insetAmount: 0.02,
   copyCount: 18,
   combineDetail: 160,
-  otherPart: -1,
-  repeatCenter: -1,
+  // The ids of the parts to combine with and to repeat around. Null means none
+  // is chosen, or the middle of the scene.
+  otherPartId: null,
+  repeatCenterId: null,
   targetFaces: 8000,
   cageSmoothing: 8,
   angleLimit: 66,
@@ -71,6 +72,9 @@ function run(command) {
   if (state.workspace !== oldWorkspace) {
     showWorkspace();
   }
+  if (command.startsWith("grid ")) {
+    localStorage.setItem(GRID_KEY, JSON.stringify(state.grid));
+  }
   showMessage(state.message, !succeeded);
   return succeeded;
 }
@@ -78,25 +82,11 @@ function run(command) {
 function refresh() {
   state = engine.readState();
   refreshControls(state);
+  refreshPreferences(state);
   document.getElementById("document-name").textContent = state.documentName;
   document.getElementById("save-status").textContent = hasUnsavedChanges() ? "Not saved" : "Saved in this browser";
   document.getElementById("status-help").textContent = readStatusHelp();
-  const readout = document.getElementById("drag-readout");
-  readout.hidden = state.dragDescription === "";
-  readout.textContent = state.dragDescription;
-  const activePart = state.parts[state.activePart];
-  let totalFaces = 0;
-  for (const part of state.parts) {
-    totalFaces += part.faces;
-  }
-  const facts = [`Parts ${state.parts.length}`, `Faces ${formatCount(totalFaces)}`];
-  if (activePart !== undefined) {
-    facts.unshift(activePart.name);
-  }
-  if (state.selectedFaceCount > 0) {
-    facts.push(`Selected ${formatCount(state.selectedFaceCount)}`);
-  }
-  document.getElementById("status-facts").textContent = facts.join(" \u00b7 ");
+  document.getElementById("status-facts").textContent = readStatusFacts();
   for (const tab of document.querySelectorAll("#workspace-tabs button")) {
     tab.setAttribute("aria-pressed", String(tab.dataset.workspace === state.workspace));
   }
@@ -104,11 +94,23 @@ function refresh() {
   needsDrawing = true;
 }
 
+// How well the faces of the active part are shaped.
+function readStatusFacts() {
+  const details = state.activeDetails;
+  if (details === undefined) {
+    return "";
+  }
+  const faceCount = state.parts[state.activePart].faces;
+  const fourSidedPercent = Math.floor((details.fourSided / faceCount) * 100);
+  const fourSided = details.fourSided === faceCount ? "all four-sided" : `${fourSidedPercent}% four-sided`;
+  return `Quality ${details.averageQuality.toFixed(2)}, ${fourSided}`;
+}
+
 // What the mouse and the most useful keys do in this workspace.
 function readStatusHelp() {
   let parts = [];
   if (state.workspace === "model") {
-    parts = ["Click: select", "Drag a handle: change", "Drag elsewhere: orbit", "Shift + right drag: pan", "Wheel: zoom"];
+    parts = ["Click: select", "Drag: orbit", "Shift + right drag: pan", "Wheel: zoom"];
   } else if (state.workspace === "sculpt") {
     parts = ["Drag: sculpt", "Ctrl: carve", "Shift: smooth", "Drag empty space: orbit", "Wheel: zoom"];
     const smaller = shortcutText("brush-smaller");
@@ -125,11 +127,11 @@ function readStatusHelp() {
 }
 
 function showWorkspace() {
-  // Wires help when rebuilding faces, but hide the shape elsewhere.
-  settings.showsWires = state.workspace === "topology";
-  settings.shading = state.workspace === "model" ? "lit" : "clay";
-  buildPanels(state.workspace, { run, settings, changeSetting, exportObj });
-  buildShadingChoice();
+  useDisplayPreferences();
+  buildPanels(state.workspace, {
+    run, settings, changeSetting, openExportDialog, toggleSideViews, toggleTheme, readState: () => state,
+  });
+  renderer.forgetSideViews();
   refresh();
   if (state.workspace === "uv") {
     // Only now does the engine know the size of the layout view.
@@ -137,10 +139,53 @@ function showWorkspace() {
   }
 }
 
+// ----- Preferences -----
+
+function useDisplayPreferences() {
+  settings.showsWires = state.workspace === "topology" && readPreference("showsWiresInTopology");
+  settings.shading = readPreference(`${state.workspace}Shading`);
+}
+
+function sendPreferencesToEngine() {
+  engine.run(`prefer orbit-speed ${readPreference("orbitSpeed")}`);
+  engine.run(`prefer smooth-turns ${readPreference("turnsSmoothly") ? 1 : 0}`);
+  engine.run(`prefer move-step ${readPreference("moveStep")}`);
+  engine.run(`prefer turn-step ${readPreference("turnStep")}`);
+  engine.run(`prefer scale-step ${readPreference("scaleStep")}`);
+}
+
+// `name` is the preference that was changed. Only that one is used, so that
+// another one doesn't undo what was chosen in the bar below the view.
+function usePreference(name) {
+  if (name === `${state.workspace}Shading`) {
+    settings.shading = readPreference(name);
+  } else if (name === "showsWiresInTopology" && state.workspace === "topology") {
+    settings.showsWires = readPreference(name);
+  }
+  sendPreferencesToEngine();
+  refresh();
+}
+
+function useSavedGrid() {
+  let grid = null;
+  try {
+    grid = JSON.parse(localStorage.getItem(GRID_KEY));
+  } catch {
+    // The stored text is damaged. Start again with the normal grid.
+  }
+  if (grid === null) {
+    return;
+  }
+  // The unit comes first, because the spacing is measured in it.
+  engine.run(`grid unit ${grid.unit}`);
+  engine.run(`grid spacing ${grid.spacing}`);
+  engine.run(`grid size ${grid.linesEachSide}`);
+  engine.run(`grid infinite ${grid.isInfinite ? 1 : 0}`);
+}
+
 function changeSetting(name, value) {
   settings[name] = value;
   refreshControls(state);
-  updateShadingChoice();
   needsDrawing = true;
 }
 
@@ -161,35 +206,59 @@ function toggleSideViews() {
   refresh();
 }
 
+// Called after another theme was chosen, and once at the start.
+function useTheme() {
+  engine.run(`theme ${readShownTheme()}`);
+  refresh();
+}
+
+function toggleTheme() {
+  chooseTheme(readShownTheme() === "dark" ? "light" : "dark");
+}
+
 // ----- Files -----
 
 function hasUnsavedChanges() {
   return state.editCount !== savedEditCount;
 }
 
-function mayLoseChanges() {
+// Asks what to do with unsaved changes. Returns false if the person cancels.
+async function mayLoseChanges() {
   if (!hasUnsavedChanges()) {
     return true;
   }
-  return window.confirm(`"${state.documentName}" has changes that aren't saved. Continue without saving?`);
+  const answer = await askToChoose({
+    title: "Save changes?",
+    text: `\u201c${state.documentName}\u201d has changes that will be lost if you don't save them.`,
+    buttons: [
+      { label: "Don't save", value: "lose", isAtStart: true },
+      { label: "Cancel", value: null },
+      { label: "Save", value: "save", isMain: true },
+    ],
+  });
+  if (answer === "save") {
+    return save();
+  }
+  return answer === "lose";
 }
 
 // Opening a document starts its edit count again from zero.
-function openText(text, format, fallbackName) {
-  if (!engine.open(text, format, false)) {
+function openText(text, fallbackName) {
+  if (!engine.open(text, false)) {
     refresh();
     showMessage(state.message, true);
     return;
   }
   savedEditCount = 0;
+  resetPartsList();
   if (fallbackName) {
     engine.run(`name ${fallbackName}`);
   }
   refresh();
 }
 
-function appendText(text, format) {
-  const succeeded = engine.open(text, format, true);
+function appendText(text) {
+  const succeeded = engine.open(text, true);
   refresh();
   showMessage(state.message, !succeeded);
 }
@@ -200,48 +269,58 @@ function withoutEnding(fileName) {
 }
 
 async function openSample() {
-  if (!mayLoseChanges()) {
+  if (!(await mayLoseChanges())) {
     return;
   }
   const response = await fetch("drake-head.ember");
-  openText(await response.text(), FORMATS.ember);
+  openText(await response.text());
 }
 
-function newDocument() {
-  if (mayLoseChanges()) {
+async function newDocument() {
+  if (await mayLoseChanges()) {
+    resetPartsList();
     run("new");
     savedEditCount = 0;
     refresh();
   }
 }
 
-function openFile() {
-  if (mayLoseChanges()) {
-    pickFile(DOCUMENT_ENDINGS, (name, text) => openText(text, FORMATS.ember, withoutEnding(name)));
+async function openFile() {
+  if (await mayLoseChanges()) {
+    pickFile(DOCUMENT_ENDINGS, (name, text) => openText(text, withoutEnding(name)));
   }
 }
 
 async function openSaved(name) {
-  if (!mayLoseChanges()) {
+  if (!(await mayLoseChanges())) {
     return;
   }
-  openText(await loadFromBrowser(name), FORMATS.ember);
+  openText(await loadFromBrowser(name));
 }
 
+// Returns true if it worked.
 async function save() {
   try {
-    await saveInBrowser(state.documentName, engine.write(FORMATS.ember));
+    await saveInBrowser(state.documentName, engine.write());
     savedEditCount = state.editCount;
     refresh();
     showMessage("Saved in this browser. Use Save Copy to download a file.", false);
+    return true;
   } catch (problem) {
     showMessage(`The browser refused to save: ${problem}. Use Save Copy to download a file instead.`, true);
+    return false;
   }
 }
 
 async function saveAs() {
-  const name = window.prompt("Save as", state.documentName);
-  if (name === null || name.trim() === "") {
+  const name = await askForName({
+    title: "Save as",
+    label: "Name",
+    start: state.documentName,
+    note: "Saved inside this browser. Use Save Copy to download a file.",
+    confirmLabel: "Save",
+  });
+  if (name === null) {
     return;
   }
   run(`name ${name}`);
@@ -249,11 +328,107 @@ async function saveAs() {
 }
 
 function saveCopy() {
-  download(`${state.documentName}${DOCUMENT_ENDING}`, engine.write(FORMATS.ember));
+  download(`${state.documentName}${DOCUMENT_ENDING}`, engine.write());
 }
 
-function exportObj() {
-  download(`${state.documentName}.obj`, engine.write(FORMATS.obj));
+// Lets someone choose models made by other 3D tools, and adds them to the document.
+// A model can need files beside it, so several can be chosen at once.
+function importModels() {
+  const { formats, companionEndings } = engine.readFormats();
+  const endings = formats.filter((format) => format.canImport).flatMap((format) => format.endings);
+  const choices = [...endings, ...companionEndings].map((ending) => `.${ending}`);
+  pickFiles(choices.join(","), addModels);
+}
+
+// Adds the parts of every model among the files. Each file is { name, bytes }.
+function addModels(files) {
+  try {
+    const succeeded = engine.importFiles(files);
+    refresh();
+    showMessage(state.message, !succeeded);
+  } catch (problem) {
+    // The engine stops with an error if a file breaks one of its readers. The
+    // document isn't touched before a file has been read, so work can go on.
+    console.error(problem);
+    showMessage("This file is damaged, or uses something that isn't supported.", true);
+  }
+}
+
+// Lets someone drag models from the computer onto the view to import them.
+function connectFileDrop() {
+  const viewport = document.getElementById("viewport");
+  const hint = document.getElementById("drop-hint");
+
+  // Without this, a file dropped anywhere on the page would open in the browser
+  // instead of the app, and unsaved work could be lost.
+  document.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer.types.includes("Files")) {
+      return;
+    }
+    event.preventDefault();
+    // The browser keeps the names of the files secret until they are dropped, so
+    // the hint shows for every kind of file.
+    const isOverView = viewport.contains(event.target);
+    event.dataTransfer.dropEffect = isOverView ? "copy" : "none";
+    hint.hidden = !isOverView;
+  });
+
+  document.addEventListener("dragleave", (event) => {
+    // This also happens when moving from one thing in the view to another.
+    if (!viewport.contains(event.relatedTarget)) {
+      hint.hidden = true;
+    }
+  });
+
+  document.addEventListener("drop", async (event) => {
+    hint.hidden = true;
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    if (!viewport.contains(event.target)) {
+      return;
+    }
+    let contents = [];
+    try {
+      contents = await readFiles(files);
+    } catch (problem) {
+      // Happens when one of them is a folder.
+      console.error(problem);
+      showMessage("This can't be read. Drop the files themselves, not a folder.", true);
+      return;
+    }
+    addModels(contents);
+  });
+}
+
+function openExportDialog() {
+  if (state.parts.length > 0) {
+    const formats = engine.readFormats().formats.filter((format) => format.canExport);
+    showExportDialog(formats, exportModel);
+  }
+}
+
+// Returns why it failed, or empty text if it worked.
+function exportModel(ending, choices) {
+  let files = null;
+  try {
+    files = engine.exportFiles(ending, state.documentName, choices);
+  } catch (problem) {
+    console.error(problem);
+    return "This model can't be exported in this format.";
+  }
+  if (files === null) {
+    refresh();
+    return state.message;
+  }
+  for (const file of files) {
+    download(file.name, file.bytes);
+  }
+  const names = files.map((file) => file.name);
+  showMessage(`Exported ${names.join(" and ")}`, false);
+  return "";
 }
 
 // ----- Menus -----
@@ -271,12 +446,16 @@ async function readFileRows() {
     { label: "Save Copy...", action: saveCopy },
     "line",
     { label: "Link..." },
-    { label: "Append...", action: () => pickFile(DOCUMENT_ENDINGS, (name, text) => appendText(text, FORMATS.ember)) },
+    { label: "Append...", action: () => pickFile(DOCUMENT_ENDINGS, (name, text) => appendText(text)) },
     "line",
     { label: "Project" },
     "line",
-    { label: "Import", rows: [{ label: "OBJ...", action: () => pickFile(".obj", (name, text) => appendText(text, FORMATS.obj)) }] },
-    { label: "Export", rows: [{ label: "OBJ...", shortcut: shortcutText("export-obj"), action: exportObj }] },
+    { label: "Import...", action: importModels },
+    {
+      label: "Export...",
+      shortcut: shortcutText("export"),
+      action: state.parts.length > 0 ? openExportDialog : undefined,
+    },
     "line",
     { label: "Defaults" },
   ];
@@ -291,26 +470,43 @@ function commandRow(label, command, canUse, actionId) {
   return { label: label, shortcut: shortcutText(actionId), action: () => run(command) };
 }
 
+const MENU_NAMES = ["File", "Edit", "View", "Select", "Mesh", "Sculpt", "Help"];
+
 function buildMenus() {
+  const menus = MENU_NAMES.map((name) => ({
+    label: name,
+    readRows: async () => {
+      const allMenus = await readMenuRows();
+      return allMenus.find((menu) => menu.label === name).rows;
+    },
+  }));
+  buildMenuBar(document.getElementById("menus"), menus);
+  buildMenuBar(document.getElementById("all-menus"), [{ label: "Menu", icon: "menu", readRows: readMenuRows }]);
+  connectMenus();
+}
+
+async function readMenuRows() {
   const hasPart = () => state.parts.length > 0;
   const hasFaces = () => state.selectedFaceCount > 0;
-  buildMenuBar(document.getElementById("menus"), [
-    { label: "File", readRows: readFileRows },
+  return [
+    { label: "File", rows: await readFileRows() },
     {
       label: "Edit",
-      readRows: () => [
+      rows: [
         commandRow("Undo", "undo", state.canUndo, "undo"),
         commandRow("Redo", "redo", state.canRedo, "redo"),
         "line",
         commandRow("Duplicate part", "part duplicate", hasPart(), "part-duplicate"),
         commandRow("Delete part", "part delete", hasPart(), "part-delete"),
+        { label: "Group parts...", shortcut: shortcutText("part-group"), action: hasPart() ? groupParts : undefined },
         "line",
-        { label: "Keyboard Shortcuts...", action: showShortcutsDialog },
+        { label: "Preferences...", shortcut: shortcutText("preferences"), action: () => showPreferences() },
+        { label: "Keyboard Shortcuts...", action: () => showPreferences("keyboard") },
       ],
     },
     {
       label: "View",
-      readRows: () => [
+      rows: [
         commandRow("Show all", "view frame", true, "view-frame"),
         commandRow("Show active part", "view focus", hasPart(), "view-focus"),
         "line",
@@ -328,11 +524,19 @@ function buildMenus() {
           shortcut: shortcutText("side-views"),
           action: toggleSideViews,
         },
+        {
+          label: "Theme",
+          rows: THEME_CHOICES.map(([theme, label]) => ({
+            label: label,
+            isChosen: theme === readChosenTheme(),
+            action: () => chooseTheme(theme),
+          })),
+        },
       ],
     },
     {
       label: "Select",
-      readRows: () => [
+      rows: [
         commandRow("All faces", "select all", hasPart(), "select-all"),
         commandRow("None", "select none", hasPart(), "select-none"),
         commandRow("Invert", "select invert", hasPart(), "select-invert"),
@@ -341,7 +545,7 @@ function buildMenus() {
     },
     {
       label: "Mesh",
-      readRows: () => [
+      rows: [
         commandRow("Extrude faces", `face extrude ${settings.extrudeDistance}`, hasFaces(), "face-extrude"),
         commandRow("Inset faces", `face inset ${settings.insetAmount}`, hasFaces(), "face-inset"),
         commandRow("Delete faces", "face delete", hasFaces(), "face-delete"),
@@ -353,28 +557,36 @@ function buildMenus() {
     },
     {
       label: "Sculpt",
-      readRows: () => [
+      rows: [
         commandRow("Invert mask", "mask invert", hasPart(), "mask-invert"),
         commandRow("Clear mask", "mask clear", hasPart(), "mask-clear"),
       ],
     },
-    { label: "Help", readRows: () => [{ label: "Controls", action: showControls }] },
-  ]);
+    { label: "Help", rows: [{ label: "Controls", action: showControls }] },
+  ];
+}
+
+function groupParts() {
+  groupPickedParts(run, state);
 }
 
 function showControls() {
   const rows = [
     ["Orbit", "Right drag, drag empty space, or drag the ball in the corner"],
     ["Pan", "Shift + right drag"],
-    ["Zoom", "Wheel, or pinch on a trackpad"],
+    ["Zoom toward the pointer", "Wheel, or pinch on a trackpad"],
     ["Look along an axis", "Click it on the ball in the corner of the view"],
     ["Compare old and new faces", "Drag the line in the Topology split view"],
     ["Move, rotate, scale", "Choose the tool, then drag one of its handles"],
     ["Even steps", "Hold Ctrl while dragging a handle"],
-    ["Add to a face selection", "Shift + click"],
+    ["Select more parts or faces", "Shift + click"],
+    ["Select a row of parts in the list", "Click the first, then Shift + click the last"],
+    ["Rename a part or a group", "Double-click it in the list"],
     ["Carve instead of add", "Hold Ctrl while sculpting"],
     ["Smooth", "Hold Shift while sculpting"],
+    ["Import a 3D file", "Drag it from your computer onto the view"],
     ["Keyboard shortcuts", "Edit menu, Keyboard Shortcuts"],
+    ["Zoom, orbit and other choices", "Edit menu, Preferences"],
   ];
   const list = document.getElementById("controls-list");
   list.replaceChildren();
@@ -386,80 +598,24 @@ function showControls() {
 
 // ----- The view -----
 
-let shadingButtons = [];
-
-function buildShadingChoice() {
-  const holder = document.getElementById("shading-choice");
-  holder.replaceChildren();
-  shadingButtons = [];
-  const row = group("segments");
-  for (const name of Object.keys(SHADING)) {
-    const label = name[0].toUpperCase() + name.slice(1);
-    const choice = button(label, () => changeSetting("shading", name), { className: "segment" });
-    shadingButtons.push([name, choice]);
-    row.append(choice);
-  }
-  holder.append(row);
-  updateShadingChoice();
-}
-
-function updateShadingChoice() {
-  for (const [name, choice] of shadingButtons) {
-    choice.setAttribute("aria-pressed", String(settings.shading === name));
-  }
-}
-
-// Decides which views are on screen and where they go.
+// Decides which views are on screen and where they go. The side views have their
+// own places in the right panel.
 function placeRegions() {
+  const UV_SHARE = 0.56;
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
-  const labels = [];
-  regions = [];
-
-  if (state.workspace === "uv") {
-    const uvWidth = Math.round(width * 0.56);
-    regions.push({ kind: "uv", x: 0, y: 0, width: uvWidth, height: height });
-    regions.push({ kind: "scene", view: 0, x: uvWidth + 1, y: 0, width: width - uvWidth - 1, height: height });
-    labels.push(["Layout", 0, 0]);
+  const divider = document.getElementById("view-divider");
+  const isUvWorkspace = state.workspace === "uv";
+  divider.hidden = !isUvWorkspace;
+  if (isUvWorkspace) {
+    const uvWidth = Math.round(width * UV_SHARE);
+    divider.style.left = `${uvWidth}px`;
+    regions = [
+      { kind: "uv", x: 0, y: 0, width: uvWidth, height: height },
+      { kind: "scene", view: 0, x: uvWidth + 1, y: 0, width: width - uvWidth - 1, height: height },
+    ];
   } else {
-    const showsSideViews = settings.showsSideViews && width >= NARROWEST_WITH_SIDE_VIEWS;
-    const mainWidth = showsSideViews ? width - SIDE_VIEW_WIDTH - 1 : width;
-    regions.push({ kind: "scene", view: 0, x: 0, y: 0, width: mainWidth, height: height });
-    labels.push(["Perspective", 0, 0]);
-    if (showsSideViews) {
-      const sideHeight = height / SIDE_VIEWS.length;
-      for (let index = 0; index < SIDE_VIEWS.length; index += 1) {
-        const [view, name] = SIDE_VIEWS[index];
-        const y = Math.round(sideHeight * index);
-        const bottom = Math.round(sideHeight * (index + 1));
-        const gap = index < SIDE_VIEWS.length - 1 ? 1 : 0;
-        regions.push({ kind: "scene", view: view, x: mainWidth + 1, y: y, width: SIDE_VIEW_WIDTH, height: bottom - y - gap });
-        labels.push([name, mainWidth + 1, y]);
-      }
-    }
-  }
-
-  const holder = document.getElementById("view-labels");
-  holder.replaceChildren();
-  for (const [text, x, y] of labels) {
-    const label = element("span", "", text);
-    label.style.left = `${x + 8}px`;
-    label.style.top = `${y + 8}px`;
-    holder.append(label);
-  }
-  for (const region of regions) {
-    // Thin dark lines between the views.
-    const edge = element("i");
-    edge.style.left = `${region.x + region.width}px`;
-    edge.style.top = `${region.y}px`;
-    edge.style.width = "1px";
-    edge.style.height = `${region.height}px`;
-    const floor = element("i");
-    floor.style.left = `${region.x}px`;
-    floor.style.top = `${region.y + region.height}px`;
-    floor.style.width = `${region.width}px`;
-    floor.style.height = "1px";
-    holder.append(edge, floor);
+    regions = [{ kind: "scene", view: 0, x: 0, y: 0, width: width, height: height }];
   }
 
   const main = regions.find((region) => region.kind === "scene" && region.view === 0);
@@ -469,16 +625,6 @@ function placeRegions() {
     engine.setUvViewSize(uvRegion.width, uvRegion.height);
   }
 
-  const shadingChoice = document.getElementById("shading-choice");
-  shadingChoice.style.left = `${main.x + Math.max(110, main.width / 2 - 116)}px`;
-  const isSideViewChoicePossible = state.workspace !== "uv" && width >= NARROWEST_WITH_SIDE_VIEWS;
-  const sideViewsButton = document.getElementById("side-views-button");
-  sideViewsButton.hidden = !isSideViewChoicePossible;
-  sideViewsButton.textContent = settings.showsSideViews ? "Hide views \u203a" : "\u2039 Show views";
-  sideViewsButton.title = withShortcut("Front, right and top views", "side-views");
-  const rightEdge = canvas.clientWidth - main.x - main.width;
-  sideViewsButton.style.right = `${rightEdge + 8}px`;
-  document.getElementById("navigation-ball").style.left = `${main.x + main.width - NAVIGATION_BALL_WIDTH - 8}px`;
   document.getElementById("drag-readout").style.left = `${main.x + main.width / 2}px`;
   placeSplitLine(main);
 
@@ -486,7 +632,7 @@ function placeRegions() {
   let noteText = "";
   let noteRegion = main;
   if (state.parts.length === 0) {
-    noteText = "This document is empty. Add a part from the Model tab, or open a file.";
+    noteText = "This document is empty. Add a part from the Model tab, open a file, or drop a 3D file here.";
   } else if (state.workspace === "uv" && state.uv === undefined) {
     noteText = `${state.parts[state.activePart].name} has no layout yet. Press Unwrap to make one.`;
     noteRegion = uvRegion;
@@ -545,6 +691,26 @@ function connectSplitLine() {
   });
 }
 
+// Shows what a gizmo drag has done so far, in the panel and below the model.
+function showDrag() {
+  const drag = engine.readDrag();
+  const readout = document.getElementById("drag-readout");
+  readout.hidden = drag === null;
+  if (drag !== null) {
+    readout.textContent = drag.text;
+    refreshDraggedControls(drag);
+  }
+}
+
+// The side views that can be seen, with the canvas that each is drawn in.
+function findSideViews() {
+  if (!settings.showsSideViews) {
+    return [];
+  }
+  const canvases = Array.from(document.querySelectorAll(".side-views canvas"));
+  return canvases.map((sideCanvas) => ({ view: Number(sideCanvas.dataset.view), canvas: sideCanvas }));
+}
+
 let lastFrameTime = 0;
 let wasTurning = false;
 
@@ -560,8 +726,9 @@ function drawWhenNeeded(time) {
   if (needsDrawing) {
     needsDrawing = false;
     navigationBall.update(engine.readAxesOnScreen());
+    showDrag();
     const isUvWorkspace = state.workspace === "uv";
-    renderer.draw(regions, {
+    renderer.draw(regions, findSideViews(), {
       shading: SHADING[settings.shading],
       showsWires: settings.showsWires,
       showsChecker: isUvWorkspace && settings.showsChecker && state.uv !== undefined && state.colorBy === "material",
@@ -569,8 +736,9 @@ function drawWhenNeeded(time) {
       showsSeams: isUvWorkspace && settings.showsSeams,
       changeCount: state.changeCount,
       splitShare: settings.splitShare,
+      theme: readShownTheme(),
       // Parts are only picked in the Model workspace. The others work on the active part.
-      selectedPart: state.workspace === "model" && state.parts.length > 0 && state.isPartSelected ? state.activePart : -1,
+      selectedParts: state.workspace === "model" ? state.selectedParts : [],
     });
   }
   requestAnimationFrame(drawWhenNeeded);
@@ -615,11 +783,6 @@ function connectPointer() {
       return;
     }
     canvas.focus();
-    if (region.kind === "scene" && region.view !== 0) {
-      const names = { 1: "front", 2: "right", 3: "top" };
-      run(`view ${names[region.view]}`);
-      return;
-    }
     canvas.setPointerCapture(event.pointerId);
     dragRegion = region;
     const place = placeInRegion(event, region);
@@ -644,17 +807,15 @@ function connectPointer() {
       }
       engine.uvPointerMove(place.x, place.y);
       state = engine.readState();
-    } else if (region.view === 0) {
-      engine.pointerMove(place.x, place.y, readHeldKeys(event));
-      const mayBeUsingGizmo = dragRegion !== null && state.workspace === "model" && state.tool !== "select";
-      if (mayBeUsingGizmo) {
-        // Keeps the numbers in the panel and below the model up to date.
-        refresh();
-      }
-    } else {
-      engine.pointerLeave();
+      needsDrawing = true;
+      return;
     }
-    needsDrawing = true;
+    // The panels are updated when the drag ends. Doing it for every movement
+    // would make the view lag behind the pointer.
+    const mustDraw = engine.pointerMove(place.x, place.y, readHeldKeys(event));
+    if (mustDraw) {
+      needsDrawing = true;
+    }
   });
 
   function endDrag() {
@@ -672,20 +833,29 @@ function connectPointer() {
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
   canvas.addEventListener("pointerleave", () => {
-    engine.pointerLeave();
-    needsDrawing = true;
+    if (engine.pointerLeave()) {
+      needsDrawing = true;
+    }
   });
 
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     const region = findRegion(event);
     // Pinching on a trackpad arrives as small wheel steps with Control held.
-    const speed = event.ctrlKey ? 0.01 : 0.0016;
+    const isPinch = event.ctrlKey;
+    let speed = (isPinch ? 0.01 : 0.0016) * readPreference("zoomSpeed");
+    if (readPreference("reversesScroll") && !isPinch) {
+      speed = -speed;
+    }
     const factor = Math.exp(event.deltaY * speed);
+    let pointer = null;
+    if (region !== undefined && readPreference("zoomsToPointer")) {
+      pointer = placeInRegion(event, region);
+    }
     if (region !== undefined && region.kind === "uv") {
-      engine.uvZoom(factor);
+      engine.uvZoom(factor, pointer);
     } else {
-      engine.zoom(factor);
+      engine.zoom(factor, pointer);
     }
     needsDrawing = true;
   }, { passive: false });
@@ -699,15 +869,18 @@ const APP_ACTIONS = {
   open: openFile,
   save: save,
   saveAs: saveAs,
-  exportObj: exportObj,
+  export: openExportDialog,
+  openPreferences: () => showPreferences(),
+  groupParts: groupParts,
   toggleSideViews: toggleSideViews,
+  toggleTheme: toggleTheme,
   extrude: () => run(`face extrude ${settings.extrudeDistance}`),
   inset: () => run(`face inset ${settings.insetAmount}`),
 };
 
 function connectKeyboard() {
   document.addEventListener("keydown", (event) => {
-    const isTyping = event.target.matches("input:not([type=range]):not([type=checkbox]), select");
+    const isTyping = event.target.matches("input:not([type=range]):not([type=checkbox])");
     const isDialogOpen = document.querySelector("dialog[open]") !== null;
     if (isTyping || isDialogOpen || dragRegion !== null) {
       return;
@@ -733,11 +906,15 @@ function connectKeyboard() {
 // ----- Starting up -----
 
 async function openFirstDocument() {
+  const startDocument = readPreference("startDocument");
+  if (startDocument === "empty") {
+    return;
+  }
   const lastName = readLastDocumentName();
-  if (lastName !== null) {
+  if (startDocument === "last" && lastName !== null) {
     const text = await loadFromBrowser(lastName).catch(() => undefined);
     if (text !== undefined) {
-      openText(text, FORMATS.ember);
+      openText(text);
       return;
     }
   }
@@ -748,6 +925,9 @@ async function start() {
   engine = await loadEngine("ember_engine.wasm");
   await loadShortcuts(() => refresh());
   renderer = new Renderer(canvas, engine);
+  sendPreferencesToEngine();
+  useSavedGrid();
+  onPreferenceChange(usePreference);
   state = engine.readState();
 
   const tabs = document.getElementById("workspace-tabs");
@@ -757,9 +937,10 @@ async function start() {
     tabs.append(tab);
   }
   buildMenus();
-  connectShortcutsDialog();
+  connectCloseButtons();
+  connectPreferencesDialog({ run, settings, toggleSideViews, readState: () => state });
+  connectExportDialog();
   connectSplitLine();
-  document.getElementById("side-views-button").addEventListener("click", toggleSideViews);
   navigationBall = new NavigationBall(
     document.getElementById("navigation-ball"),
     (across, down) => {
@@ -769,8 +950,11 @@ async function start() {
     (view) => run(`view ${view}`),
   );
   showWorkspace();
+  useTheme();
+  onThemeChange(useTheme);
   await openFirstDocument();
   connectPointer();
+  connectFileDrop();
   connectKeyboard();
   new ResizeObserver(refresh).observe(canvas);
   window.addEventListener("beforeunload", (event) => {

@@ -12,17 +12,21 @@ struct EngineState: Decodable {
     var compare: String
     /// "global" or "local": what the gizmo lines up with.
     var axes: String
-    /// What a gizmo drag has done so far. Empty when there is none.
-    var dragDescription: String
     var isSelectingFaces: Bool
     var selectedFaceCount: Int
     var canUndo: Bool
     var canRedo: Bool
+    /// The names of the latest changes, newest first.
     var history: [String]
+    /// How many changes can be undone.
+    var stepCount: Int
     var activePart: Int
-    /// True once the user has picked the active part, so it shows as selected.
-    var isPartSelected: Bool
+    /// The places in `parts` of every selected part.
+    var selectedParts: [Int]
     var parts: [Part]
+    var groups: [PartGroup]
+    /// Missing when there is no active part.
+    var activeDetails: PartDetails?
     var brush: Brush
     var grid: FloorGrid
     // Only there in the Topology workspace.
@@ -66,6 +70,8 @@ enum Workspace: String, Decodable, CaseIterable {
 struct Part: Decodable, Identifiable {
     var id: Int
     var name: String
+    /// The id of its group, or nil if it isn't in one.
+    var group: Int?
     var isVisible: Bool
     var faces: Int
     var points: Int
@@ -74,8 +80,23 @@ struct Part: Decodable, Identifiable {
     var scale: [Double]
 }
 
+/// Parts that are kept together in the list.
+struct PartGroup: Decodable, Identifiable {
+    var id: Int
+    var name: String
+}
+
+/// More about the active part.
+struct PartDetails: Decodable {
+    /// Along X, Y and Z, in metres.
+    var size: [Double]
+    /// How many faces have four sides.
+    var fourSided: Int
+    var averageQuality: Double
+}
+
 /// The grid on the floor. See engine/src/grid.rs.
-struct FloorGrid: Decodable {
+struct FloorGrid: Codable {
     /// "mm", "cm", "m", "in" or "ft".
     var unit: String
     /// The gap between lines, in `unit`.

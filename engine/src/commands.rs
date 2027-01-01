@@ -5,9 +5,10 @@
 use crate::app::{App, Compare, Tool, Workspace, SMALLEST_SCALE};
 use crate::document::{Document, Part};
 use crate::edit;
-use crate::grid::GridUnit;
+use crate::grid::{Grid, GridUnit};
 use crate::mesh::Mesh;
 use crate::render::ColorBy;
+use crate::scene_colors;
 use crate::sculpt::BRUSH_NAMES;
 use crate::shapes::make_shape;
 use crate::unwrap::unwrap;
@@ -40,6 +41,14 @@ impl<'a> Words<'a> {
         }
     }
 
+    fn number_between(&mut self, lowest: f32, highest: f32) -> Result<f32, String> {
+        let number = self.number()?;
+        if !(lowest..=highest).contains(&number) {
+            return Err(format!("{number} must be between {lowest} and {highest}."));
+        }
+        Ok(number)
+    }
+
     fn whole_number(&mut self) -> Result<usize, String> {
         Ok(self.number()?.max(0.0).round() as usize)
     }
@@ -60,6 +69,17 @@ impl<'a> Words<'a> {
         Ok(vec3(self.number()?, self.number()?, self.number()?))
     }
 
+    /// Reads the places of parts in the list, up to the end of the command.
+    fn part_indexes(&mut self, app: &App) -> Result<Vec<usize>, String> {
+        let mut indexes = Vec::new();
+        while self.remaining.clone().next().is_some() {
+            let index = self.whole_number()?;
+            check_part(app, index)?;
+            indexes.push(index);
+        }
+        Ok(indexes)
+    }
+
     fn rest(self) -> String {
         self.remaining.collect::<Vec<&str>>().join(" ")
     }
@@ -75,6 +95,8 @@ pub fn run(app: &mut App, command: &str) -> Outcome {
         "axes" => set_axes(app, words.word()?),
         "select" => select(app, words),
         "part" => part_command(app, words),
+        "parts" => parts_command(app, words),
+        "group" => group_command(app, words),
         "place" => place_command(app, words),
         "face" => face_command(app, words),
         "mesh" => mesh_command(app, words),
@@ -87,6 +109,8 @@ pub fn run(app: &mut App, command: &str) -> Outcome {
         "uv" => uv_command(app, words),
         "view" => view_command(app, words.word()?),
         "grid" => grid_command(app, words),
+        "theme" => set_theme(app, words.word()?),
+        "prefer" => set_preference(app, words),
         "new" => {
             app.open(Document { name: "Untitled".to_string(), ..Document::default() });
             Ok(())
@@ -101,7 +125,7 @@ pub fn run(app: &mut App, command: &str) -> Outcome {
     }
 }
 
-/// "grid infinite 1", "grid size 10", "grid spacing 0.5" or "grid unit cm".
+/// "grid infinite 1", "grid size 10", "grid spacing 0.5", "grid unit cm" or "grid reset".
 /// The spacing is in the grid's unit, and the size is the lines on each side.
 fn grid_command(app: &mut App, mut words: Words) -> Outcome {
     match words.word()? {
@@ -113,6 +137,7 @@ fn grid_command(app: &mut App, mut words: Words) -> Outcome {
             let unit = GridUnit::from_name(name);
             app.grid.set_unit(unit.ok_or(format!("\"{name}\" is not a unit. Use mm, cm, m, in or ft."))?);
         }
+        "reset" => app.grid = Grid::default(),
         other => return Err(format!("\"grid {other}\" is not a command.")),
     }
     Ok(())
@@ -125,6 +150,7 @@ fn step_history(app: &mut App, is_undo: bool) -> Outcome {
         None => app.message = if is_undo { "Nothing to undo".into() } else { "Nothing to redo".into() },
     }
     app.new_cage = None;
+    app.keep_active_part_picked();
     app.clear_selection();
     app.redraw_everything();
     Ok(())
@@ -179,6 +205,32 @@ fn set_tool(app: &mut App, name: &str) -> Outcome {
     Ok(())
 }
 
+/// Chooses line colours that stand out from a dark or a light background.
+fn set_theme(app: &mut App, name: &str) -> Outcome {
+    app.scene_colors = match name {
+        "dark" => scene_colors::DARK,
+        "light" => scene_colors::LIGHT,
+        _ => return Err(format!("\"theme {name}\" is not a command.")),
+    };
+    Ok(())
+}
+
+/// Choices from the apps' Preferences window, such as "prefer orbit-speed 1.5".
+/// The apps remember them, and send them again each time they start.
+fn set_preference(app: &mut App, mut words: Words) -> Outcome {
+    let name = words.word()?;
+    match name {
+        "orbit-speed" => app.camera.orbit_speed = words.number_between(0.1, 10.0)?,
+        "smooth-turns" => app.camera.turns_smoothly = words.is_on()?,
+        // In meters, degrees, and a share of the size.
+        "move-step" => app.snap_steps.distance = words.number_between(0.0001, 1000.0)?,
+        "turn-step" => app.snap_steps.degrees = words.number_between(0.1, 180.0)?,
+        "scale-step" => app.snap_steps.scale = words.number_between(0.001, 1.0)?,
+        _ => return Err(format!("There is no \"{name}\" preference.")),
+    }
+    Ok(())
+}
+
 /// Chooses whether the gizmo lines up with the scene or with the part.
 fn set_axes(app: &mut App, name: &str) -> Outcome {
     app.uses_part_axes = match name {
@@ -195,8 +247,16 @@ fn select(app: &mut App, mut words: Words) -> Outcome {
         "part" => {
             let index = words.whole_number()?;
             check_part(app, index)?;
-            app.choose_part(index);
-            app.is_part_selected = true;
+            app.pick_part(index);
+        }
+        // The first one becomes the active part.
+        "parts" => {
+            let indexes = words.part_indexes(app)?;
+            let Some(first) = indexes.first() else {
+                return Err("Choose at least one part.".to_string());
+            };
+            app.choose_part(*first);
+            app.picked_parts = indexes.iter().map(|index| app.document.parts[*index].id).collect();
         }
         "mode" => {
             app.is_selecting_faces = match words.word()? {
@@ -206,7 +266,7 @@ fn select(app: &mut App, mut words: Words) -> Outcome {
             app.clear_selection();
         }
         "none" => {
-            app.is_part_selected = false;
+            app.picked_parts.clear();
             app.clear_selection();
         }
         "all" => {
@@ -252,6 +312,9 @@ fn part_command(app: &mut App, mut words: Words) -> Outcome {
             app.history.record(&format!("Add {shape}"), &app.document);
             let name = app.document.unused_name(&with_capital(shape));
             let index = app.document.add_part(&name, mesh);
+            if !app.picked_parts.is_empty() {
+                app.pick_part(index);
+            }
             app.document.parts[index].placement.position = app.camera.target;
             let is_first_part = app.document.parts.len() == 1;
             if is_first_part {
@@ -261,24 +324,11 @@ fn part_command(app: &mut App, mut words: Words) -> Outcome {
         }
         "delete" => {
             active_part(app)?;
-            app.history.record("Delete part", &app.document);
-            app.document.parts.remove(app.document.active_part);
-            app.document.active_part = app.document.active_part.saturating_sub(1);
-            // The part that becomes active wasn't picked.
-            app.is_part_selected = false;
+            delete_parts(app);
         }
         "duplicate" => {
-            let original = active_part(app)?.clone();
-            app.history.record("Duplicate", &app.document);
-            let name = app.document.unused_name(&original.name);
-            let index = app.document.add_part(&name, Mesh::default());
-            let copy = &mut app.document.parts[index];
-            copy.mesh = original.mesh;
-            copy.material = original.material;
-            copy.placement = original.placement;
-            let (low, high) = copy.scene_bounds();
-            // Moved aside, or the copy would be hidden inside the original.
-            copy.placement.position.x += (high.x - low.x) * 0.25;
+            active_part(app)?;
+            duplicate_parts(app);
         }
         "show" => {
             let index = words.whole_number()?;
@@ -311,6 +361,148 @@ fn part_command(app: &mut App, mut words: Words) -> Outcome {
     app.clear_selection();
     app.redraw_everything();
     Ok(())
+}
+
+/// Deletes every picked part, or the active part when none is picked.
+fn delete_parts(app: &mut App) {
+    let indexes = app.parts_to_change();
+    let step_name = if indexes.len() == 1 { "Delete part" } else { "Delete parts" };
+    app.history.record(step_name, &app.document);
+    let deleted_ids: Vec<u32> = indexes.iter().map(|index| app.document.parts[*index].id).collect();
+    app.document.parts.retain(|part| !deleted_ids.contains(&part.id));
+    app.document.remove_empty_groups();
+    // The part before the first deleted one becomes active. It wasn't picked.
+    app.document.active_part = indexes[0].saturating_sub(1);
+    app.picked_parts.clear();
+}
+
+/// Copies every picked part, or the active part when none is picked. The copies
+/// stay in the same groups. They are picked instead of the originals, if those were.
+fn duplicate_parts(app: &mut App) {
+    let indexes = app.parts_to_change();
+    let active_id = app.document.active().map(|part| part.id);
+    app.history.record("Duplicate", &app.document);
+    // All copies move by the same amount, so they keep their arrangement.
+    let (low, high) = bounds_of_parts(&app.document, &indexes);
+    let step_aside = (high.x - low.x) * 0.25;
+
+    let mut copy_ids = Vec::new();
+    let mut active_copy = 0;
+    for index in indexes {
+        let original = app.document.parts[index].clone();
+        let name = app.document.unused_name(&original.name);
+        let copy_index = app.document.add_part(&name, Mesh::default());
+        let copy = &mut app.document.parts[copy_index];
+        copy.mesh = original.mesh;
+        copy.material = original.material;
+        copy.placement = original.placement;
+        copy.group_id = original.group_id;
+        // Moved aside, or the copy would be hidden inside the original.
+        copy.placement.position.x += step_aside;
+        copy_ids.push(copy.id);
+        if Some(original.id) == active_id {
+            active_copy = copy_index;
+        }
+    }
+    app.document.active_part = active_copy;
+    if !app.picked_parts.is_empty() {
+        app.picked_parts = copy_ids;
+    }
+}
+
+fn bounds_of_parts(document: &Document, indexes: &[usize]) -> (Vec3, Vec3) {
+    let (mut low, mut high) = document.parts[indexes[0]].scene_bounds();
+    for index in &indexes[1..] {
+        let (part_low, part_high) = document.parts[*index].scene_bounds();
+        low = low.min(part_low);
+        high = high.max(part_high);
+    }
+    (low, high)
+}
+
+/// "parts show 0 3 4 5" hides three parts, and "parts show 1 3 4 5" shows them.
+fn parts_command(app: &mut App, mut words: Words) -> Outcome {
+    match words.word()? {
+        "show" => {
+            let is_visible = words.is_on()?;
+            for index in words.part_indexes(app)? {
+                app.document.parts[index].is_visible = is_visible;
+            }
+        }
+        other => return Err(format!("\"parts {other}\" is not a command.")),
+    }
+    app.redraw_everything();
+    Ok(())
+}
+
+/// "group make", "group add ID" and "group leave" change which group the picked
+/// parts are in. "group rename ID NAME" and "group remove ID" change a group.
+/// Removing a group keeps its parts.
+fn group_command(app: &mut App, mut words: Words) -> Outcome {
+    match words.word()? {
+        "make" => {
+            active_part(app)?;
+            let mut wanted_name = words.rest();
+            if wanted_name.is_empty() {
+                wanted_name = "Group".to_string();
+            }
+            app.history.record("Group", &app.document);
+            let name = app.document.unused_group_name(&wanted_name);
+            let id = app.document.add_group(&name);
+            move_to_group(app, Some(id));
+        }
+        "add" => {
+            active_part(app)?;
+            let id = read_group_id(app, &mut words)?;
+            app.history.record("Move to group", &app.document);
+            move_to_group(app, Some(id));
+        }
+        "leave" => {
+            active_part(app)?;
+            app.history.record("Leave group", &app.document);
+            move_to_group(app, None);
+        }
+        "rename" => {
+            let id = read_group_id(app, &mut words)?;
+            let name = words.rest();
+            if name.is_empty() {
+                return Err("A group needs a name.".to_string());
+            }
+            app.history.record("Rename group", &app.document);
+            if let Some(group) = app.document.group_mut(id) {
+                group.name = name;
+            }
+        }
+        "remove" => {
+            let id = read_group_id(app, &mut words)?;
+            app.history.record("Ungroup", &app.document);
+            for part in app.document.parts.iter_mut() {
+                if part.group_id == Some(id) {
+                    part.group_id = None;
+                }
+            }
+            app.document.remove_empty_groups();
+        }
+        other => return Err(format!("\"group {other}\" is not a command.")),
+    }
+    app.change_count += 1;
+    Ok(())
+}
+
+fn read_group_id(app: &App, words: &mut Words) -> Result<u32, String> {
+    let id = words.whole_number()? as u32;
+    let exists = app.document.groups.iter().any(|group| group.id == id);
+    if !exists {
+        return Err("That group no longer exists.".to_string());
+    }
+    Ok(id)
+}
+
+fn move_to_group(app: &mut App, group_id: Option<u32>) {
+    for index in app.parts_to_change() {
+        app.document.parts[index].group_id = group_id;
+    }
+    app.document.remove_empty_groups();
 }
 
 fn with_capital(word: &str) -> String {
@@ -470,6 +662,8 @@ fn combine(app: &mut App, how: &str, other: usize, detail: usize) -> Outcome {
     if other < app.document.active_part {
         app.document.active_part -= 1;
     }
+    app.document.remove_empty_groups();
+    app.keep_active_part_picked();
     app.clear_selection();
     app.redraw_everything();
     Ok(())

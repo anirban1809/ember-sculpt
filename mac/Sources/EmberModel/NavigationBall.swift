@@ -11,7 +11,7 @@ final class ViewDirection: ObservableObject {
 /// The small ball in the corner of the main view. Drag it to orbit, or click an
 /// axis to look straight along it.
 struct NavigationBall: View {
-    static let size = 92.0
+    static var size: Double { scaled(92.0) }
 
     @ObservedObject var direction: ViewDirection
     /// Given how far the pointer moved.
@@ -24,9 +24,11 @@ struct NavigationBall: View {
     @State private var lastDrag = CGSize.zero
     @State private var isDragging = false
 
-    private static let middle = size / 2
-    private static let reach = 33.0
-    private static let endRadius = 9.0
+    private static var middle: Double { size / 2 }
+    private static var reach: Double { scaled(33.0) }
+    private static var endRadius: Double { scaled(8.0) }
+    /// The far ends are small rings until the pointer is on them.
+    private static var plainEndRadius: Double { scaled(4.5) }
     /// Moving less than this still counts as a click.
     private static let longestClick = 3.0
     /// An axis this close to pointing at the viewer is already looked along.
@@ -53,11 +55,6 @@ struct NavigationBall: View {
         AxisEnd(label: "-Y", axis: 1, side: -1, view: "front"),
         AxisEnd(label: "-Z", axis: 2, side: -1, view: "bottom"),
     ]
-    private static let colors = [
-        Color(red: 0.878, green: 0.337, blue: 0.357),
-        Color(red: 0.514, green: 0.722, blue: 0.247),
-        Color(red: 0.310, green: 0.561, blue: 0.902),
-    ]
 
     var body: some View {
         Canvas { context, _ in
@@ -76,6 +73,7 @@ struct NavigationBall: View {
             }
         }
         .gesture(DragGesture(minimumDistance: 0).onChanged(continueDrag).onEnded(endDrag))
+        .help("Drag to orbit. Click an axis to look along it.")
         .accessibilityElement()
         .accessibilityLabel("Direction of the axes. The View menu has the same views.")
     }
@@ -108,7 +106,7 @@ struct NavigationBall: View {
     private func draw(_ context: GraphicsContext) {
         let middle = CGPoint(x: NavigationBall.middle, y: NavigationBall.middle)
         if isHovered {
-            context.fill(circle(at: middle, radius: NavigationBall.middle - 1), with: .color(.white.opacity(0.14)))
+            context.fill(circle(at: middle, radius: NavigationBall.middle - 1), with: .color(Theme.text.opacity(0.1)))
         }
         for placed in placedEnds {
             var faded = context
@@ -118,23 +116,25 @@ struct NavigationBall: View {
     }
 
     private func drawEnd(_ context: GraphicsContext, _ placed: PlacedEnd, _ middle: CGPoint) {
-        let color = NavigationBall.colors[placed.end.axis]
+        let color = Theme.axes[placed.end.axis]
         let isPositive = placed.end.side > 0
         let isEndHovered = hoveredEnd == placed.end.label
         if isPositive {
             var line = Path()
             line.move(to: middle)
             line.addLine(to: placed.place)
-            context.stroke(line, with: .color(color), lineWidth: 2.5)
+            context.stroke(line, with: .color(color), lineWidth: scaled(2))
         }
-        let shape = circle(at: placed.place, radius: NavigationBall.endRadius)
-        context.fill(shape, with: .color(color.opacity(isPositive ? 1 : 0.22)))
-        context.stroke(shape, with: .color(color), lineWidth: 1.5)
-        // The far ends only show their letter under the pointer.
-        if isPositive || isEndHovered {
+        let isBig = isPositive || isEndHovered
+        let shape = circle(at: placed.place, radius: isBig ? NavigationBall.endRadius : NavigationBall.plainEndRadius)
+        if isBig {
+            context.fill(shape, with: .color(color))
+        }
+        context.stroke(shape, with: .color(isEndHovered ? Theme.text : color), lineWidth: scaled(1.5))
+        if isBig {
             let letter = Text(placed.end.label)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(isEndHovered ? .white : Theme.edge)
+                .font(.system(size: scaled(10), weight: .bold))
+                .foregroundColor(Theme.onAxis)
             context.draw(letter, at: placed.place)
         }
     }

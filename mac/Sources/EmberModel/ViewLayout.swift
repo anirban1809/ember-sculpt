@@ -10,7 +10,6 @@ struct ViewRegion {
     var kind: Kind
     /// 0 is the main view, 1 is front, 2 is right, 3 is top.
     var view: Int
-    var label: String
     var frame: CGRect
 
     var isMainView: Bool {
@@ -18,50 +17,45 @@ struct ViewRegion {
     }
 }
 
-/// True when there is enough room for the front, right and top views.
-func canShowSideViews(size: CGSize, workspace: Workspace) -> Bool {
-    // Below this width they would squeeze the main view too much.
-    let narrowestWithSideViews = 760.0
-    return workspace != .uv && size.width >= narrowestWithSideViews
-}
+/// The front, right and top views in the right panel.
+enum SideView: Int, CaseIterable {
+    case front = 1
+    case right = 2
+    case top = 3
 
-/// Decides which views are on screen and where they go.
-func makeViewRegions(size: CGSize, workspace: Workspace, wantsSideViews: Bool) -> [ViewRegion] {
-    let uvShare = 0.56
-    let sideViewWidth = 230.0
-    let gap = 1.0
-
-    if workspace == .uv {
-        let uvWidth = (size.width * uvShare).rounded()
-        let sceneWidth = max(size.width - uvWidth - gap, 1)
-        return [
-            ViewRegion(kind: .uvLayout, view: 0, label: "Layout",
-                       frame: CGRect(x: 0, y: 0, width: uvWidth, height: size.height)),
-            ViewRegion(kind: .scene, view: 0, label: "",
-                       frame: CGRect(x: uvWidth + gap, y: 0, width: sceneWidth, height: size.height)),
-        ]
-    }
-
-    let showsSideViews = wantsSideViews && canShowSideViews(size: size, workspace: workspace)
-    var mainWidth = size.width
-    if showsSideViews {
-        mainWidth = size.width - sideViewWidth - gap
-    }
-    var regions = [
-        ViewRegion(kind: .scene, view: 0, label: "Perspective",
-                   frame: CGRect(x: 0, y: 0, width: mainWidth, height: size.height)),
-    ]
-    if showsSideViews {
-        let names = ["Front", "Right", "Top"]
-        let sideHeight = size.height / Double(names.count)
-        for (index, name) in names.enumerated() {
-            let top = (sideHeight * Double(index)).rounded()
-            let bottom = (sideHeight * Double(index + 1)).rounded()
-            regions.append(ViewRegion(
-                kind: .scene, view: index + 1, label: name,
-                frame: CGRect(x: mainWidth + gap, y: top, width: sideViewWidth, height: bottom - top - gap)
-            ))
+    var label: String {
+        switch self {
+        case .front: return "Front"
+        case .right: return "Right"
+        case .top: return "Top"
         }
     }
-    return regions
+
+    static var gap: Double { scaled(4) }
+}
+
+/// Decides which views are in the middle of the window and where they go.
+func makeViewRegions(size: CGSize, workspace: Workspace) -> [ViewRegion] {
+    let uvShare = 0.56
+    let gap = 1.0
+
+    if workspace != .uv {
+        return [ViewRegion(kind: .scene, view: 0, frame: CGRect(origin: .zero, size: size))]
+    }
+    let uvWidth = (size.width * uvShare).rounded()
+    let sceneWidth = max(size.width - uvWidth - gap, 1)
+    return [
+        ViewRegion(kind: .uvLayout, view: 0, frame: CGRect(x: 0, y: 0, width: uvWidth, height: size.height)),
+        ViewRegion(kind: .scene, view: 0, frame: CGRect(x: uvWidth + gap, y: 0, width: sceneWidth, height: size.height)),
+    ]
+}
+
+/// Puts the side views next to each other in equal columns.
+func makeSideViewRegions(size: CGSize) -> [ViewRegion] {
+    let count = Double(SideView.allCases.count)
+    let width = (size.width - SideView.gap * (count - 1)) / count
+    return SideView.allCases.enumerated().map { place, side in
+        let left = Double(place) * (width + SideView.gap)
+        return ViewRegion(kind: .scene, view: side.rawValue, frame: CGRect(x: left, y: 0, width: width, height: size.height))
+    }
 }

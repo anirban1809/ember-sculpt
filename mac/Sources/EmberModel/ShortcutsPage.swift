@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The settings window, where every keyboard shortcut can be changed.
-struct ShortcutsWindow: View {
+/// The page of the Preferences window where every keyboard shortcut can be changed.
+struct ShortcutsPage: View {
     @ObservedObject var shortcuts: ShortcutStore
     @State private var recordedAction: ShortcutAction?
     @State private var problem: Problem?
@@ -27,39 +27,18 @@ struct ShortcutsWindow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: scaled(4)) {
             Note(text: "Click a shortcut, then press the new keys. Press Escape to keep the old ones.")
-                .padding(16)
-            Theme.edge.frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(sections, id: \.self) { section in
-                        Text(section).fontWeight(.semibold).foregroundStyle(Theme.muted).padding(.top, 12)
-                        ForEach(shortcuts.actions.filter { $0.section == section }) { action in
-                            row(action)
-                            if let problem, problem.action.id == action.id {
-                                problemRow(problem)
-                            }
-                        }
+            ForEach(sections, id: \.self) { section in
+                Text(section).font(Theme.titleFont).padding(.top, scaled(14))
+                ForEach(shortcuts.actions.filter { $0.section == section }) { action in
+                    row(action)
+                    if let problem, problem.action.id == action.id {
+                        problemRow(problem)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
             }
-            Theme.edge.frame(height: 1)
-            PanelButton(label: "Reset all", alignment: .center) {
-                stopRecording()
-                problem = nil
-                shortcuts.resetAll()
-            }
-            .frame(width: 90)
-            .padding(16)
         }
-        .font(Theme.font)
-        .foregroundStyle(Theme.text)
-        .background(Theme.panel)
-        .frame(width: 520, height: 620)
-        .preferredColorScheme(.dark)
         .onDisappear(perform: stopRecording)
     }
 
@@ -67,10 +46,10 @@ struct ShortcutsWindow: View {
         let isRecording = recordedAction?.id == action.id
         let keys = shortcuts.keys(for: action)
         let shownKeys = keys.isEmpty ? "None" : writeKeys(keys)
-        return HStack(spacing: 6) {
+        return HStack(spacing: scaled(6)) {
             Text(action.title)
             Spacer()
-            PanelButton(label: isRecording ? "Press keys..." : shownKeys, isOn: isRecording, alignment: .center) {
+            PanelButton(label: isRecording ? "Press keys..." : shownKeys, isOn: isRecording) {
                 problem = nil
                 if isRecording {
                     stopRecording()
@@ -78,38 +57,37 @@ struct ShortcutsWindow: View {
                     startRecording(action)
                 }
             }
-            .frame(width: 120)
+            .frame(width: scaled(120))
             .accessibilityLabel("Change shortcut for \(action.title), now \(shownKeys)")
-            PanelButton(label: "Clear", isEnabled: !keys.isEmpty, alignment: .center) {
+            PanelButton(label: "Clear", isEnabled: !keys.isEmpty) {
                 problem = nil
                 shortcuts.setKeys("", for: action)
             }
-            .frame(width: 54)
-            PanelButton(label: "Reset", isEnabled: shortcuts.isChanged(action), alignment: .center) {
+            .frame(width: scaled(62))
+            PanelButton(label: "Reset", isEnabled: shortcuts.isChanged(action)) {
                 choose(action.keys, for: action)
             }
-            .frame(width: 54)
+            .frame(width: scaled(62))
         }
     }
 
     private func problemRow(_ problem: Problem) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: scaled(6)) {
             Text(problem.text)
             Spacer()
             if let other = problem.other {
-                PanelButton(label: "Use it here instead", alignment: .center) {
+                PanelButton(label: "Use it here instead") {
                     shortcuts.setKeys("", for: other)
                     shortcuts.setKeys(problem.keys, for: problem.action)
                     self.problem = nil
                 }
-                .frame(width: 130)
+                .frame(width: scaled(130))
             }
-            PanelButton(label: "Cancel", alignment: .center) { self.problem = nil }
-                .frame(width: 60)
+            PanelButton(label: "Cancel") { self.problem = nil }
+                .frame(width: scaled(76))
         }
-        .padding(8)
-        .background(Theme.field)
-        .overlay(alignment: .leading) { Theme.problem.frame(width: 3) }
+        .padding(scaled(8))
+        .overlay { RoundedRectangle(cornerRadius: Theme.cornerRadius).strokeBorder(Theme.problem) }
     }
 
     // MARK: Recording
