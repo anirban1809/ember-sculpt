@@ -1,6 +1,12 @@
-# Ember Model
+<p align="center">
+  <img src="web/app-icon.svg" width="128" alt="The Ember Model icon">
+</p>
 
-A 3D modelling tool that puts mesh modelling and sculpting in one place.
+<h1 align="center">Ember Model</h1>
+
+<p align="center">A 3D modelling tool that puts mesh modelling and sculpting in one place.</p>
+
+![The Model workspace, with the sample drake head and the Move handles](screenshots/model.webp)
 
 This is a basic prototype. It comes as two apps that share one engine:
 
@@ -9,6 +15,16 @@ This is a basic prototype. It comes as two apps that share one engine:
 
 The engine is written in Rust. It holds the model, the tools, undo, the camera
 and the file format, so both apps behave the same and open the same files.
+
+## Screenshots
+
+These show the Mac app with the sample model. The web app has the same layout.
+
+| Sculpt | Topology |
+|:---:|:---:|
+| ![The Sculpt workspace, with brushes on the left and their dials on the right](screenshots/sculpt.webp) | ![The Topology workspace, with the old and the new faces side by side](screenshots/topology.webp) |
+| **UV Layout** | **Light theme** |
+| ![The UV Layout workspace, with the head laid flat beside the model](screenshots/uv-layout.webp) | ![The Model workspace in the light theme](screenshots/light-theme.webp) |
 
 ## Quick start
 
@@ -296,6 +312,7 @@ web/            The web app: plain HTML, CSS and JavaScript
 shared/         The keyboard shortcuts, used by both apps
 sample/         The drake head that opens at the start
 draft-screens/  The design pictures this prototype follows
+screenshots/    The pictures in this README
 build.sh        Build script for the Mac
 build.ps1       Build script for Windows
 ```
