@@ -29,12 +29,6 @@ struct AppMenus: Commands {
         CommandMenu("Select") {
             BarRows(rows: model.selectRows, shortcuts: shortcuts)
         }
-        CommandMenu("Mesh") {
-            BarRows(rows: model.meshRows, shortcuts: shortcuts)
-        }
-        CommandMenu("Sculpt") {
-            BarRows(rows: model.sculptRows, shortcuts: shortcuts)
-        }
     }
 }
 

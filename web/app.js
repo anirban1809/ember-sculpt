@@ -470,7 +470,7 @@ function commandRow(label, command, canUse, actionId) {
   return { label: label, shortcut: shortcutText(actionId), action: () => run(command) };
 }
 
-const MENU_NAMES = ["File", "Edit", "View", "Select", "Mesh", "Sculpt", "Help"];
+const MENU_NAMES = ["File", "Edit", "View", "Select", "Help"];
 
 function buildMenus() {
   const menus = MENU_NAMES.map((name) => ({
@@ -541,25 +541,6 @@ async function readMenuRows() {
         commandRow("None", "select none", hasPart(), "select-none"),
         commandRow("Invert", "select invert", hasPart(), "select-invert"),
         commandRow("Grow", "select grow", hasFaces(), "select-grow"),
-      ],
-    },
-    {
-      label: "Mesh",
-      rows: [
-        commandRow("Extrude faces", `face extrude ${settings.extrudeDistance}`, hasFaces(), "face-extrude"),
-        commandRow("Inset faces", `face inset ${settings.insetAmount}`, hasFaces(), "face-inset"),
-        commandRow("Delete faces", "face delete", hasFaces(), "face-delete"),
-        "line",
-        commandRow("Subdivide", "mesh subdivide", hasPart(), "mesh-subdivide"),
-        commandRow("Relax", "mesh relax", hasPart(), "mesh-relax"),
-        commandRow("Mirror", "mesh mirror", hasPart(), "mesh-mirror"),
-      ],
-    },
-    {
-      label: "Sculpt",
-      rows: [
-        commandRow("Invert mask", "mask invert", hasPart(), "mask-invert"),
-        commandRow("Clear mask", "mask clear", hasPart(), "mask-clear"),
       ],
     },
     { label: "Help", rows: [{ label: "Controls", action: showControls }] },

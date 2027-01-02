@@ -13,8 +13,6 @@ extension AppModel {
             .menu("Edit", rows: editRows + preferencesRows),
             .menu("View", rows: viewRows),
             .menu("Select", rows: selectRows),
-            .menu("Mesh", rows: meshRows),
-            .menu("Sculpt", rows: sculptRows),
         ]
     }
 
@@ -93,26 +91,6 @@ extension AppModel {
             command("None", "select none", "select-none", isEnabled: state.hasParts),
             command("Invert", "select invert", "select-invert", isEnabled: state.hasParts),
             command("Grow", "select grow", "select-grow", isEnabled: state.hasSelectedFaces),
-        ]
-    }
-
-    var meshRows: [MenuRow] {
-        let hasFaces = state.hasSelectedFaces
-        return [
-            command("Extrude Faces", "face extrude \(settings.extrudeDistance)", "face-extrude", isEnabled: hasFaces),
-            command("Inset Faces", "face inset \(settings.insetAmount)", "face-inset", isEnabled: hasFaces),
-            command("Delete Faces", "face delete", "face-delete", isEnabled: hasFaces),
-            .line,
-            command("Subdivide", "mesh subdivide", "mesh-subdivide", isEnabled: state.hasParts),
-            command("Relax", "mesh relax", "mesh-relax", isEnabled: state.hasParts),
-            command("Mirror", "mesh mirror", "mesh-mirror", isEnabled: state.hasParts),
-        ]
-    }
-
-    var sculptRows: [MenuRow] {
-        return [
-            command("Invert Mask", "mask invert", "mask-invert", isEnabled: state.hasParts),
-            command("Clear Mask", "mask clear", "mask-clear", isEnabled: state.hasParts),
         ]
     }
 
