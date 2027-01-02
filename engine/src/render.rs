@@ -98,7 +98,31 @@ pub fn make_layout(mesh: &Mesh, is_split: bool, version: u32) -> Layout {
     Layout { structure_id: mesh.structure_id, is_split, version, sources, drawn_corners }
 }
 
-pub fn fill_buffers(part: &Part, layout: &Layout, color_by: ColorBy, selected: Option<&[bool]>, buffers: &mut Buffers) {
+/// The outward direction at each corner of each face, in the part's own space.
+/// Exported files use these, so edges look as sharp elsewhere as they do here.
+pub fn corner_normals(mesh: &Mesh) -> Vec<[f32; 3]> {
+    let layout = make_layout(mesh, false, 0);
+    let mut normals = Vec::with_capacity(mesh.corners.len());
+    for drawn_point in &layout.drawn_corners {
+        let source = layout.sources[*drawn_point as usize];
+        let normal = drawn_normal(mesh, &source);
+        // A face without any area has no direction, but files need one.
+        let has_direction = normal.length() > 0.5;
+        normals.push(if has_direction { normal.to_array() } else { [0.0, 0.0, 1.0] });
+    }
+    normals
+}
+
+fn drawn_normal(mesh: &Mesh, source: &Source) -> Vec3 {
+    if source.is_smooth {
+        mesh.normals[source.point as usize]
+    } else {
+        mesh.face_normal(source.face as usize)
+    }
+}
+
+/// Fills the list of drawn points.
+pub fn fill_points(part: &Part, layout: &Layout, color_by: ColorBy, buffers: &mut Buffers) {
     let mesh = &part.mesh;
     let converter = part.placement.converter();
     let face_colors = face_colors(mesh, color_by);
@@ -108,8 +132,7 @@ pub fn fill_buffers(part: &Part, layout: &Layout, color_by: ColorBy, selected: O
     for source in &layout.sources {
         let index = source.point as usize;
         let position = converter.point_to_scene(mesh.positions[index]);
-        let normal = if source.is_smooth { mesh.normals[index] } else { mesh.face_normal(source.face as usize) };
-        let normal = converter.normal_to_scene(normal);
+        let normal = converter.normal_to_scene(drawn_normal(mesh, source));
         let uv = match &mesh.uv_map {
             Some(uv_map) => uv_map.corner_positions[source.corner as usize],
             None => [0.0, 0.0],
@@ -130,17 +153,26 @@ pub fn fill_buffers(part: &Part, layout: &Layout, color_by: ColorBy, selected: O
         buffers.points.extend_from_slice(&color);
         buffers.points.push(shine);
     }
+}
 
-    buffers.triangles.clear();
+/// Fills the triangles of the selected faces.
+pub fn fill_highlight(mesh: &Mesh, layout: &Layout, selected: Option<&[bool]>, buffers: &mut Buffers) {
     buffers.highlight.clear();
+    let Some(selected) = selected else {
+        return;
+    };
     for face in 0..mesh.face_count() {
-        let corners = &layout.drawn_corners[mesh.corner_range(face)];
-        add_triangles(corners, &mut buffers.triangles);
-        if let Some(selected) = selected {
-            if selected[face] {
-                add_triangles(corners, &mut buffers.highlight);
-            }
+        if selected[face] {
+            add_triangles(&layout.drawn_corners[mesh.corner_range(face)], &mut buffers.highlight);
         }
+    }
+}
+
+/// Fills the lists that only change together with the layout.
+pub fn fill_layout_lists(mesh: &Mesh, layout: &Layout, buffers: &mut Buffers) {
+    buffers.triangles.clear();
+    for face in 0..mesh.face_count() {
+        add_triangles(&layout.drawn_corners[mesh.corner_range(face)], &mut buffers.triangles);
     }
 
     buffers.lines.clear();

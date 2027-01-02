@@ -8,6 +8,9 @@ const VIEW_ANGLE_DEGREES: f32 = 27.0;
 /// Stops the camera from flipping over the top.
 const STEEPEST_TILT_DEGREES: f32 = 90.0;
 const ORBIT_DEGREES_PER_POINT: f32 = 0.35;
+/// How close to its target the camera can be, and how far from it.
+const NEAREST_DISTANCE: f32 = 0.05;
+const FURTHEST_DISTANCE: f32 = 500.0;
 
 /// Which picture is being drawn.
 pub const VIEW_MAIN: u32 = 0;
@@ -26,6 +29,10 @@ pub struct Camera {
     /// The size of the main view in screen points.
     pub view_width: f32,
     pub view_height: f32,
+    /// How quickly dragging turns the view. 1 is the normal speed.
+    pub orbit_speed: f32,
+    /// False makes the camera jump to a new view instead of turning to it.
+    pub turns_smoothly: bool,
     /// The turn and tilt the camera is smoothly moving to, if any.
     goal: Option<(f32, f32)>,
 }
@@ -52,6 +59,8 @@ impl Default for Camera {
             tilt_degrees: 10.0,
             view_width: 800.0,
             view_height: 600.0,
+            orbit_speed: 1.0,
+            turns_smoothly: true,
             goal: None,
         }
     }
@@ -80,6 +89,9 @@ impl Camera {
         let difference = self.turn_degrees - turn_degrees;
         self.turn_degrees -= (difference / 360.0).round() * 360.0;
         self.goal = Some((turn_degrees, tilt_degrees));
+        if !self.turns_smoothly {
+            self.finish_turning();
+        }
     }
 
     /// Continues a smooth turn. Returns true while there is more to do.
@@ -127,8 +139,9 @@ impl Camera {
 
     pub fn orbit(&mut self, move_x: f32, move_y: f32) {
         self.goal = None;
-        self.turn_degrees -= move_x * ORBIT_DEGREES_PER_POINT;
-        let tilt = self.tilt_degrees + move_y * ORBIT_DEGREES_PER_POINT;
+        let degrees_per_point = ORBIT_DEGREES_PER_POINT * self.orbit_speed;
+        self.turn_degrees -= move_x * degrees_per_point;
+        let tilt = self.tilt_degrees + move_y * degrees_per_point;
         self.tilt_degrees = tilt.clamp(-STEEPEST_TILT_DEGREES, STEEPEST_TILT_DEGREES);
     }
 
@@ -137,7 +150,25 @@ impl Camera {
     }
 
     pub fn zoom(&mut self, factor: f32) {
-        self.distance = (self.distance * factor).clamp(0.05, 500.0);
+        self.distance = (self.distance * factor).clamp(NEAREST_DISTANCE, FURTHEST_DISTANCE);
+    }
+
+    /// Zooms while `place` stays at the same point on screen.
+    pub fn zoom_toward(&mut self, place: Vec3, factor: f32) {
+        let old_distance = self.distance;
+        self.zoom(factor);
+        // The distance has limits, so the real change can be smaller than asked.
+        let real_factor = self.distance / old_distance;
+        // The target moves by the same share as the camera. That keeps the
+        // direction of the view, and later turns go around what was zoomed to.
+        self.target = place + (self.target - place) * real_factor;
+    }
+
+    /// The place under a point on screen that is as far away as the target.
+    pub fn place_at_target_depth(&self, x: f32, y: f32) -> Vec3 {
+        let across = x - self.view_width * 0.5;
+        let down = y - self.view_height * 0.5;
+        self.target + self.screen_move_to_scene(across, down, self.target)
     }
 
     /// How much of the scene one screen point covers at a given place.

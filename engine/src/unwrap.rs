@@ -50,6 +50,45 @@ pub fn unwrap(mesh: &Mesh, angle_limit_degrees: f32, margin: f32) -> UvMap {
     UvMap { corner_positions, face_islands, island_count }
 }
 
+/// Makes a UV map from flat positions that came from a file. Files don't say
+/// which faces form an island, so look for faces that are joined on the layout.
+pub fn find_islands(mesh: &Mesh, corner_positions: Vec<[f32; 2]>) -> UvMap {
+    const NOT_FOUND_YET: u32 = u32::MAX;
+    let flat_position = |face: usize, point: u32| {
+        let corner = mesh.corner_range(face).find(|corner| mesh.corners[*corner] == point);
+        corner.map(|corner| corner_positions[corner])
+    };
+    let faces_by_edge = mesh.faces_by_edge();
+    let mut face_islands = vec![NOT_FOUND_YET; mesh.face_count()];
+    for first_face in 0..mesh.face_count() {
+        if face_islands[first_face] != NOT_FOUND_YET {
+            continue;
+        }
+        // Face numbers are all different, so they can name islands for now.
+        let island = first_face as u32;
+        face_islands[first_face] = island;
+        let mut waiting = vec![first_face];
+        while let Some(face) = waiting.pop() {
+            let points = mesh.face(face);
+            for index in 0..points.len() {
+                let from = points[index];
+                let to = points[(index + 1) % points.len()];
+                let Some(neighbour) = faces_by_edge.get(&(to, from)) else {
+                    continue;
+                };
+                let is_joined = flat_position(face, from) == flat_position(*neighbour, from)
+                    && flat_position(face, to) == flat_position(*neighbour, to);
+                if is_joined && face_islands[*neighbour] == NOT_FOUND_YET {
+                    face_islands[*neighbour] = island;
+                    waiting.push(*neighbour);
+                }
+            }
+        }
+    }
+    let island_count = renumber(&mut face_islands);
+    UvMap { corner_positions, face_islands, island_count }
+}
+
 /// Lists the faces that share an edge with each face.
 fn face_neighbours(mesh: &Mesh) -> Vec<Vec<usize>> {
     let faces_by_edge = mesh.faces_by_edge();

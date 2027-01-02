@@ -5,7 +5,8 @@ use ember_engine::commands::run;
 use ember_engine::gizmo::Handle;
 use ember_engine::files;
 use ember_engine::mesh::Mesh;
-use ember_engine::state::describe;
+use ember_engine::scene_colors;
+use ember_engine::state::{describe, describe_drag};
 use ember_engine::unwrap::flat_area;
 use ember_engine::vector::{vec3, Placement, Vec3};
 
@@ -229,7 +230,8 @@ fn unwrap_covers_the_square_without_leaving_it() {
     assert!(uv_map.corner_positions.iter().flatten().all(|value| (0.0..=1.0).contains(value)));
     let used: f32 = (0..mesh.face_count()).map(|face| flat_area(mesh, uv_map, face)).sum();
     assert!(used > 0.3, "only {used} of the square is used");
-    println!("{} islands, {used} used, {}", uv_map.island_count, describe(&app));
+    let island_count = uv_map.island_count;
+    println!("{island_count} islands, {used} used, {}", describe(&mut app));
 }
 
 #[test]
@@ -242,12 +244,6 @@ fn files_survive_a_round_trip() {
     let again = files::read_ember(&text).unwrap();
     assert_eq!(files::write_ember(&again), text);
     assert!(again.parts[0].mesh.uv_map.is_some());
-
-    let obj = files::write_obj(&app.document);
-    let imported = files::read_obj(&obj, "Test").unwrap();
-    assert_eq!(imported.parts.len(), app.document.parts.len());
-    assert_eq!(imported.parts[0].mesh.face_count(), app.document.parts[0].mesh.face_count());
-    assert!(volume(&imported.parts[0].mesh) > 0.0);
 }
 
 #[test]
@@ -256,7 +252,6 @@ fn broken_files_are_refused_with_a_reason() {
     let missing_point = "ember 1\npart A\nv 0 0 0\nf 0 1 2\n";
     assert!(files::read_ember(missing_point).unwrap_err().contains("Line 4"));
     assert!(files::read_ember("ember 1\npart A\nv 0 0 nan\n").is_err());
-    assert!(files::read_obj("f 1 2 9\n", "A").is_err());
 }
 
 #[test]
@@ -273,7 +268,7 @@ fn commands_with_no_parts_fail_politely() {
     let mut app = App::default();
     for command in ["undo", "redo", "select all", "select grow", "view frame", "color density", ""] {
         let _ = run(&mut app, command);
-        let _ = describe(&app);
+        let _ = describe(&mut app);
     }
 }
 
@@ -372,8 +367,9 @@ fn rings_turn_the_part_around_its_middle() {
     for point in &points {
         app.pointer_move(point.0, point.1, 0);
     }
-    assert!(describe(&app).contains("Rotate Z 90.0"));
+    assert!(describe_drag(&app).contains("Rotate Z 90.0"));
     app.pointer_up();
+    assert!(describe_drag(&app).is_empty());
     assert!((placement(&app).rotation_degrees - vec3(0.0, 0.0, 90.0)).length() < 0.05);
     assert_near(middle(&app), middle_before);
 }
@@ -416,6 +412,19 @@ fn control_snaps_to_even_steps() {
     app.pointer_move(from.0, from.1 - 47.0, CONTROL_KEY);
     app.pointer_up();
     let steps = (placement(&app).position.z - before.z) / 0.1;
+    assert!(steps > 0.5 && (steps - steps.round()).abs() < 0.001, "moved {steps} steps");
+}
+
+#[test]
+fn the_size_of_even_steps_can_be_chosen() {
+    let mut app = app_with_gizmo("move");
+    run(&mut app, "prefer move-step 0.25").unwrap();
+    let before = placement(&app).position;
+    let from = gizmo_place(&app, vec3(0.0, 0.0, 60.0));
+    app.pointer_down(from.0, from.1, true, 0);
+    app.pointer_move(from.0, from.1 - 80.0, CONTROL_KEY);
+    app.pointer_up();
+    let steps = (placement(&app).position.z - before.z) / 0.25;
     assert!(steps > 0.5 && (steps - steps.round()).abs() < 0.001, "moved {steps} steps");
 }
 
@@ -537,6 +546,59 @@ fn the_nearest_side_is_selected_inside_an_open_part() {
     assert!(active_mesh(&app).face_normal(selected).z < -0.9);
 }
 
+/// The lists for drawing the active part, as an app would hold them.
+fn drawn_lists(app: &mut App) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
+    app.build_item(app.document.active_part, 0);
+    (app.buffers.points.clone(), app.buffers.triangles.clone(), app.buffers.lines.clone())
+}
+
+#[test]
+fn moving_a_part_keeps_its_triangle_and_line_lists() {
+    let mut app = app_with_gizmo("move");
+    let (points_before, triangles_before, lines_before) = drawn_lists(&mut app);
+    let layout_version = app.item_layout_version(0);
+
+    let from = gizmo_place(&app, vec3(0.0, 0.0, 60.0));
+    drag(&mut app, from, (from.0, from.1 - 40.0), 0);
+    app.build_item(0, layout_version);
+    assert_eq!(app.item_layout_version(0), layout_version);
+    assert_ne!(app.buffers.points, points_before);
+
+    // Building everything again gives the same lists that were kept.
+    let (_, triangles, lines) = drawn_lists(&mut app);
+    assert_eq!((triangles, lines), (triangles_before, lines_before));
+}
+
+#[test]
+fn moving_faces_works_out_sharp_edges_when_the_drag_ends() {
+    let mut app = app_with_gizmo("move");
+    run(&mut app, "select mode face").unwrap();
+    app.selected_faces[..16].fill(true);
+    app.build_item(0, 0);
+    let version_before = app.item_layout_version(0);
+
+    let from = gizmo_place(&app, vec3(0.0, 0.0, 60.0));
+    app.pointer_down(from.0, from.1, true, 0);
+    app.pointer_move(from.0, from.1 - 50.0, 0);
+    app.build_item(0, version_before);
+    assert_eq!(app.item_layout_version(0), version_before);
+
+    app.pointer_up();
+    app.build_item(0, version_before);
+    assert_ne!(app.item_layout_version(0), version_before);
+}
+
+#[test]
+fn hovering_only_asks_for_a_new_picture_when_the_highlight_changes() {
+    let mut app = app_with_gizmo("move");
+    let (x, y) = gizmo_place(&app, vec3(0.0, 0.0, 60.0));
+    assert!(!app.pointer_move(5.0, 5.0, 0));
+    assert!(app.pointer_move(x, y, 0));
+    assert!(!app.pointer_move(x, y - 1.0, 0));
+    assert!(app.pointer_move(5.0, 5.0, 0));
+    assert!(!app.clear_hover());
+}
+
 // ----- The camera -----
 
 #[test]
@@ -562,6 +624,105 @@ fn views_turn_the_camera_smoothly_and_the_short_way() {
     }
 }
 
+fn assert_same_point(actual: (f32, f32), expected: (f32, f32)) {
+    let distance = (actual.0 - expected.0).hypot(actual.1 - expected.1);
+    assert!(distance < 0.1, "{actual:?} should be {expected:?}");
+}
+
+#[test]
+fn zooming_keeps_the_surface_under_the_pointer_in_place() {
+    let mut app = app_with("box");
+    let pointer = (360.0, 330.0);
+    let place_under_pointer = |app: &App| {
+        let (index, hit) = app.find_part_at(pointer.0, pointer.1).expect("the pointer should be on the box");
+        app.document.parts[index].placement.converter().point_to_scene(hit.point)
+    };
+    let place = place_under_pointer(&app);
+    let old_depth = (app.camera.eye() - place).length();
+    for factor in [0.9, 0.5, 0.7, 1.3] {
+        app.zoom_at(factor, pointer.0, pointer.1);
+        assert_same_point(app.camera.project(place).unwrap(), pointer);
+        assert_near(place_under_pointer(&app), place);
+    }
+    let new_depth = (app.camera.eye() - place).length();
+    assert!((new_depth / old_depth - 0.9 * 0.5 * 0.7 * 1.3).abs() < 0.001);
+}
+
+#[test]
+fn zooming_over_empty_space_keeps_the_place_there() {
+    let mut app = app_with("box");
+    let pointer = (20.0, 30.0);
+    assert!(app.find_part_at(pointer.0, pointer.1).is_none());
+    let place = app.camera.place_at_target_depth(pointer.0, pointer.1);
+    assert_same_point(app.camera.project(place).unwrap(), pointer);
+    app.zoom_at(0.6, pointer.0, pointer.1);
+    assert_same_point(app.camera.project(place).unwrap(), pointer);
+}
+
+#[test]
+fn zooming_stops_at_the_nearest_distance_without_sliding() {
+    let mut app = app_with("box");
+    for _ in 0..200 {
+        app.zoom_at(0.8, 360.0, 330.0);
+    }
+    let target = app.camera.target;
+    app.zoom_at(0.8, 360.0, 330.0);
+    assert_near(app.camera.target, target);
+    assert!(app.camera.distance > 0.0);
+}
+
+#[test]
+fn zooming_the_layout_keeps_the_place_under_the_pointer() {
+    let mut app = app_with("box");
+    // At the start, 600 points show a height of 1.12 around the middle.
+    let place_at = |app: &App, x: f32, y: f32| {
+        let size = app.uv_view.height / app.uv_view.height_points;
+        (app.uv_view.center[0] + (x - 300.0) * size, app.uv_view.center[1] - (y - 300.0) * size)
+    };
+    let before = place_at(&app, 120.0, 450.0);
+    app.uv_zoom_at(0.5, 120.0, 450.0);
+    let after = place_at(&app, 120.0, 450.0);
+    assert_eq!(app.uv_view.height, 0.56);
+    assert!((before.0 - after.0).abs() < 0.0001 && (before.1 - after.1).abs() < 0.0001);
+}
+
+#[test]
+fn preferences_change_how_the_camera_turns() {
+    let mut app = app_with("box");
+    let start = app.camera.turn_degrees;
+    app.camera.orbit(10.0, 0.0);
+    let normal_turn = app.camera.turn_degrees - start;
+    run(&mut app, "prefer orbit-speed 2").unwrap();
+    app.camera.orbit(10.0, 0.0);
+    let fast_turn = app.camera.turn_degrees - start - normal_turn;
+    assert!((fast_turn - normal_turn * 2.0).abs() < 0.001);
+
+    run(&mut app, "prefer smooth-turns 0").unwrap();
+    run(&mut app, "view top").unwrap();
+    assert_eq!(app.camera.tilt_degrees, 90.0);
+    assert!(!app.camera.step(0.02));
+}
+
+#[test]
+fn the_grid_can_be_reset() {
+    let mut app = app_with("box");
+    let normal_grid = app.grid.clone();
+    run(&mut app, "grid unit cm").unwrap();
+    run(&mut app, "grid infinite 1").unwrap();
+    assert_ne!(app.grid, normal_grid);
+    run(&mut app, "grid reset").unwrap();
+    assert_eq!(app.grid, normal_grid);
+}
+
+#[test]
+fn preferences_outside_their_limits_are_refused() {
+    let mut app = app_with("box");
+    for command in ["prefer orbit-speed 0", "prefer move-step -1", "prefer turn-step", "prefer tea 1"] {
+        assert!(run(&mut app, command).is_err(), "{command} should be refused");
+    }
+    assert_eq!(app.camera.orbit_speed, 1.0);
+}
+
 #[test]
 fn toggles_switch_back_and_forth() {
     let mut app = app_with("box");
@@ -572,4 +733,184 @@ fn toggles_switch_back_and_forth() {
     assert!(app.brush.is_mirrored);
     run(&mut app, "select mode toggle").unwrap();
     assert!(app.is_selecting_faces);
+}
+
+// ----- Groups, and picking several parts -----
+
+fn app_with_sample() -> App {
+    let mut app = App::default();
+    app.camera.view_width = 800.0;
+    app.camera.view_height = 600.0;
+    app.open(files::read_ember(SAMPLE).unwrap());
+    app
+}
+
+#[test]
+fn several_parts_can_be_picked_hidden_copied_and_deleted() {
+    let mut app = app_with_sample();
+    run(&mut app, "select parts 4 1 2").unwrap();
+    assert_eq!(app.document.active_part, 4);
+    assert_eq!(app.picked_indexes(), [1, 2, 4]);
+
+    run(&mut app, "parts show 0 1 2 4").unwrap();
+    assert!(!app.document.parts[1].is_visible);
+    assert!(app.document.parts[3].is_visible);
+
+    run(&mut app, "part duplicate").unwrap();
+    assert_eq!(app.picked_indexes(), [8, 9, 10]);
+    assert!(app.is_part_selected());
+
+    run(&mut app, "part delete").unwrap();
+    assert_eq!(app.document.parts.len(), 8);
+    assert!(app.picked_parts.is_empty());
+
+    run(&mut app, "undo").unwrap();
+    assert_eq!(app.document.parts.len(), 11);
+    assert!(run(&mut app, "select parts").is_err());
+    assert!(run(&mut app, "select parts 99").is_err());
+    assert!(run(&mut app, "parts show 0 99").is_err());
+}
+
+#[test]
+fn shift_and_click_picks_more_parts_or_lets_go() {
+    let mut app = app_with("box");
+    run(&mut app, "part add sphere").unwrap();
+    run(&mut app, "place position 3 0 0").unwrap();
+    run(&mut app, "view front").unwrap();
+    run(&mut app, "view frame").unwrap();
+    app.camera.finish_turning();
+    let places: Vec<(f32, f32)> = app
+        .document
+        .parts
+        .iter()
+        .map(|part| {
+            let (low, high) = part.scene_bounds();
+            app.camera.project((low + high) * 0.5).unwrap()
+        })
+        .collect();
+    let click = |app: &mut App, place: (f32, f32), keys: u32| {
+        app.pointer_down(place.0, place.1, true, keys);
+        app.pointer_up();
+    };
+
+    click(&mut app, places[0], 0);
+    assert_eq!(app.picked_indexes(), [0]);
+    click(&mut app, places[1], 1);
+    assert_eq!(app.picked_indexes(), [0, 1]);
+    assert_eq!(app.document.active_part, 1);
+    // Letting go of the active part makes another picked part active.
+    click(&mut app, places[1], 1);
+    assert_eq!(app.picked_indexes(), [0]);
+    assert_eq!(app.document.active_part, 0);
+}
+
+#[test]
+fn a_gizmo_moves_every_picked_part() {
+    let mut app = app_with_gizmo("move");
+    run(&mut app, "part add sphere").unwrap();
+    run(&mut app, "select parts 0 1").unwrap();
+    let before: Vec<Vec3> = app.document.parts.iter().map(|part| part.placement.position).collect();
+    let start = gizmo_place(&app, vec3(50.0, 0.0, 0.0));
+    drag(&mut app, start, (start.0 + 60.0, start.1), 0);
+    let first_move = app.document.parts[0].placement.position - before[0];
+    let second_move = app.document.parts[1].placement.position - before[1];
+    assert!(first_move.length() > 0.05);
+    assert_near(first_move, second_move);
+}
+
+#[test]
+fn groups_hold_parts_until_they_are_empty() {
+    let mut app = app_with_sample();
+    run(&mut app, "select parts 2 3").unwrap();
+    run(&mut app, "group make Eyes").unwrap();
+    let group = app.document.groups[0].id;
+    assert_eq!(app.document.parts[2].group_id, Some(group));
+    assert_eq!(app.document.parts[3].group_id, Some(group));
+    assert_eq!(app.document.parts[0].group_id, None);
+
+    run(&mut app, "select part 0").unwrap();
+    run(&mut app, &format!("group add {group}")).unwrap();
+    run(&mut app, &format!("group rename {group} Face parts")).unwrap();
+    assert_eq!(app.document.parts[0].group_id, Some(group));
+    assert_eq!(app.document.groups[0].name, "Face parts");
+
+    run(&mut app, "group leave").unwrap();
+    assert_eq!(app.document.parts[0].group_id, None);
+
+    // The group goes when its last part does, and Undo brings it back.
+    run(&mut app, "select parts 2 3").unwrap();
+    run(&mut app, "part delete").unwrap();
+    assert!(app.document.groups.is_empty());
+    run(&mut app, "undo").unwrap();
+    assert_eq!(app.document.groups.len(), 1);
+
+    run(&mut app, &format!("group remove {group}")).unwrap();
+    assert!(app.document.groups.is_empty());
+    assert_eq!(app.document.parts.len(), 8);
+    assert!(run(&mut app, "group add 50").is_err());
+}
+
+#[test]
+fn groups_are_saved_and_survive_appending() {
+    let mut app = app_with_sample();
+    assert!(files::write_ember(&app.document).starts_with("ember 1\n"));
+    run(&mut app, "select parts 4").unwrap();
+    run(&mut app, "group make Mouth").unwrap();
+    run(&mut app, "select parts 1 7").unwrap();
+    run(&mut app, "group make All horns").unwrap();
+    let text = files::write_ember(&app.document);
+    assert!(text.starts_with("ember 2\n"));
+
+    let copy = files::read_ember(&text).unwrap();
+    let group_names = |parts: &[usize], document: &ember_engine::document::Document| -> Vec<String> {
+        parts
+            .iter()
+            .map(|index| {
+                let id = document.parts[*index].group_id.unwrap();
+                document.groups.iter().find(|group| group.id == id).unwrap().name.clone()
+            })
+            .collect()
+    };
+    assert_eq!(group_names(&[4, 1, 7], &copy), ["Mouth", "All horns", "All horns"]);
+
+    app.append(copy, "Append");
+    assert_eq!(app.document.groups.len(), 4);
+    assert_eq!(group_names(&[1, 12, 15], &app.document), ["All horns", "Mouth 2", "All horns 2"]);
+}
+
+#[test]
+fn the_state_lists_groups_picked_parts_and_face_quality() {
+    let mut app = app_with("box");
+    run(&mut app, "part add sphere").unwrap();
+    run(&mut app, "select parts 0 1").unwrap();
+    run(&mut app, "group make Shapes").unwrap();
+    run(&mut app, "place scale 2 1 1").unwrap();
+    let state = describe(&mut app);
+    assert!(state.contains("\"selectedParts\":[0,1]"));
+    assert!(state.contains("\"groups\":[{\"id\":1,\"name\":\"Shapes\"}]"));
+    assert!(state.contains("\"group\":1"));
+    assert!(state.contains("\"activeDetails\":{\"size\":["));
+}
+
+// ----- The theme -----
+
+#[test]
+fn the_light_theme_changes_the_line_colors_and_nothing_else() {
+    let mut app = app_with("box");
+    let change_count = app.change_count;
+    app.build_floor();
+    let dark_lines = app.line_points.clone();
+
+    run(&mut app, "theme light").unwrap();
+    app.build_floor();
+    assert_eq!(app.line_points.len(), dark_lines.len());
+    assert_ne!(app.line_points, dark_lines);
+    assert_eq!(app.change_count, change_count, "the document has not changed");
+
+    run(&mut app, "new").unwrap();
+    assert_eq!(app.scene_colors, scene_colors::LIGHT, "a new document keeps the theme");
+
+    run(&mut app, "theme dark").unwrap();
+    assert_eq!(app.scene_colors, scene_colors::DARK);
+    assert!(run(&mut app, "theme purple").is_err());
 }

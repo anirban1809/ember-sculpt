@@ -21,8 +21,14 @@ enum AppAction: String, Decodable {
     case open
     case save
     case saveAs
-    case exportObj
+    case export
+    case openPreferences
     case toggleSideViews
+    case toggleTheme
+    case zoomIn
+    case zoomOut
+    case resetZoom
+    case groupParts
     case extrude
     case inset
 }
@@ -31,7 +37,7 @@ enum AppAction: String, Decodable {
 @MainActor
 final class ShortcutStore: ObservableObject {
     /// The keys someone chose, by action id. Empty text means no shortcut.
-    @Published private var changedKeys: [String: String]
+    @Published private(set) var changedKeys: [String: String]
     let actions: [ShortcutAction]
     private let reservedKeys: [String]
 
@@ -134,6 +140,24 @@ final class ShortcutStore: ObservableObject {
     func setKeys(_ newKeys: String, for action: ShortcutAction) {
         changedKeys[action.id] = newKeys == action.keys ? nil : newKeys
         UserDefaults.standard.set(changedKeys, forKey: ShortcutStore.storageKey)
+    }
+
+    /// Replaces every change with those from a preferences file. Returns how many
+    /// can't be used. A file from the web app can have keys that macOS needs.
+    func useChangedKeys(_ newKeys: [String: String]) -> Int {
+        var leftOutCount = 0
+        resetAll()
+        for action in actions {
+            guard let keys = newKeys[action.id] else {
+                continue
+            }
+            if isReserved(keys) {
+                leftOutCount += 1
+            } else {
+                setKeys(keys, for: action)
+            }
+        }
+        return leftOutCount
     }
 
     func resetAll() {

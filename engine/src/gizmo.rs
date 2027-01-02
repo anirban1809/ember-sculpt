@@ -5,6 +5,7 @@
 //! makes that change to the part or the selected faces.
 
 use crate::camera::{Camera, Ray};
+use crate::scene_colors::SceneColors;
 use crate::vector::{vec3, Vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -35,15 +36,24 @@ const TOO_SIDEWAYS: f32 = 0.15;
 /// edge, because the angle under the pointer would jump around.
 const RING_TOO_SIDEWAYS: f32 = 0.25;
 
-/// Steps used while the snap key is held.
-const SNAP_DISTANCE: f32 = 0.1;
-const SNAP_DEGREES: f32 = 15.0;
-const SNAP_SCALE: f32 = 0.1;
+/// The even steps used while the snap key is held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapSteps {
+    /// In meters.
+    pub distance: f32,
+    pub degrees: f32,
+    /// A share of the size, so 0.1 is 10%.
+    pub scale: f32,
+}
+
+impl Default for SnapSteps {
+    fn default() -> SnapSteps {
+        SnapSteps { distance: 0.1, degrees: 15.0, scale: 0.1 }
+    }
+}
 
 const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
 const AXIS_COLORS: [[f32; 3]; 3] = [[0.86, 0.33, 0.33], [0.48, 0.73, 0.32], [0.33, 0.57, 0.93]];
-const MIDDLE_COLOR: [f32; 3] = [0.88, 0.89, 0.91];
-const HIGHLIGHT_COLOR: [f32; 3] = [1.0, 0.82, 0.36];
 
 // How see-through each piece is. 0 is solid and 1 is invisible.
 const SOLID: f32 = 0.0;
@@ -316,8 +326,9 @@ impl Gizmo {
 }
 
 impl GizmoDrag {
-    /// Works out the change for a new pointer place.
-    pub fn follow(&mut self, camera: &Camera, x: f32, y: f32, is_snapping: bool) {
+    /// Works out the change for a new pointer place. `steps` is given while the
+    /// snap key is held.
+    pub fn follow(&mut self, camera: &Camera, x: f32, y: f32, steps: Option<SnapSteps>) {
         let ray = camera.ray_through(x, y);
         let across = x - self.start_pointer.0;
         let down = y - self.start_pointer.1;
@@ -339,9 +350,12 @@ impl GizmoDrag {
                 let Some(movement) = movement else {
                     return;
                 };
-                self.change = Change::Move(if is_snapping { snap_movement(movement, &gizmo.axes) } else { movement });
+                self.change = Change::Move(match steps {
+                    Some(steps) => snap_movement(movement, &gizmo.axes, steps.distance),
+                    None => movement,
+                });
             }
-            GizmoKind::Rotate => self.follow_ring(&ray, across, down, is_snapping),
+            GizmoKind::Rotate => self.follow_ring(&ray, across, down, steps),
             GizmoKind::Scale => {
                 let factor = match self.handle {
                     Handle::Axis(axis) => {
@@ -357,7 +371,10 @@ impl GizmoDrag {
                         2.0f32.powf((across - down) / POINTS_TO_DOUBLE)
                     }
                 };
-                let factor = if is_snapping { round_to(factor, SNAP_SCALE) } else { factor };
+                let factor = match steps {
+                    Some(steps) => round_to(factor, steps.scale),
+                    None => factor,
+                };
                 // A size of zero or less would turn the part inside out.
                 const SMALLEST_FACTOR: f32 = 0.01;
                 let factor = factor.max(SMALLEST_FACTOR);
@@ -369,7 +386,7 @@ impl GizmoDrag {
         }
     }
 
-    fn follow_ring(&mut self, ray: &Ray, across: f32, down: f32, is_snapping: bool) {
+    fn follow_ring(&mut self, ray: &Ray, across: f32, down: f32, steps: Option<SnapSteps>) {
         let turning = &mut self.turning;
         if let Some((radians_across, radians_down)) = turning.sideways {
             turning.total_radians = across * radians_across + down * radians_down;
@@ -393,8 +410,8 @@ impl GizmoDrag {
             turning.last_radians = radians;
         }
         let mut radians = turning.total_radians;
-        if is_snapping {
-            radians = round_to(radians.to_degrees(), SNAP_DEGREES).to_radians();
+        if let Some(steps) = steps {
+            radians = round_to(radians.to_degrees(), steps.degrees).to_radians();
         }
         self.change = Change::Turn { axis: turning.axis, radians };
     }
@@ -436,6 +453,7 @@ struct Painter<'a> {
     toward_viewer: Vec3,
     /// The size of one screen point in the scene.
     point_size: f32,
+    color_in_use: [f32; 3],
 }
 
 impl Painter<'_> {
@@ -518,12 +536,20 @@ impl Painter<'_> {
 
 /// Fills `points` with triangles for the gizmo. During a drag only the handle
 /// in use is drawn, with a guide that shows what it does.
-pub fn draw(points: &mut Vec<f32>, camera: &Camera, gizmo: &Gizmo, hovered: Option<Handle>, drag: Option<&GizmoDrag>) {
+pub fn draw(
+    points: &mut Vec<f32>,
+    camera: &Camera,
+    colors: &SceneColors,
+    gizmo: &Gizmo,
+    hovered: Option<Handle>,
+    drag: Option<&GizmoDrag>,
+) {
     let gizmo = drag.map_or(*gizmo, GizmoDrag::current);
     let mut painter = Painter {
         points,
         toward_viewer: gizmo.toward_viewer(camera),
         point_size: gizmo.point_size(camera),
+        color_in_use: colors.gizmo_in_use,
     };
     if let Some(drag) = drag {
         draw_guide(&mut painter, camera, &gizmo, drag);
@@ -533,9 +559,9 @@ pub fn draw(points: &mut Vec<f32>, camera: &Camera, gizmo: &Gizmo, hovered: Opti
     let color_of = |handle: Handle| {
         let is_in_use = drag.is_some() || hovered == Some(handle);
         match handle {
-            _ if is_in_use => HIGHLIGHT_COLOR,
+            _ if is_in_use => colors.gizmo_in_use,
             Handle::Axis(axis) | Handle::Square(axis) => AXIS_COLORS[axis],
-            Handle::Middle | Handle::ViewRing => MIDDLE_COLOR,
+            Handle::Middle | Handle::ViewRing => colors.gizmo_middle,
         }
     };
 
@@ -627,6 +653,7 @@ fn draw_turned_slice(
     radians: f32,
 ) {
     const RADIANS_PER_STEP: f32 = 0.08;
+    let color = painter.color_in_use;
     let radius = if drag.handle == Handle::ViewRing { VIEW_RING_RADIUS } else { RING_RADIUS };
     let start = drag.turning.start_direction * (radius * gizmo.point_size(camera));
     // More than one full turn would only cover the same place again.
@@ -635,11 +662,11 @@ fn draw_turned_slice(
     for step in 0..steps {
         let from = start.rotated_around(axis, shown_radians * step as f32 / steps as f32);
         let to = start.rotated_around(axis, shown_radians * (step + 1) as f32 / steps as f32);
-        painter.triangle([gizmo.pivot, gizmo.pivot + from, gizmo.pivot + to], HIGHLIGHT_COLOR, FAINT);
+        painter.triangle([gizmo.pivot, gizmo.pivot + from, gizmo.pivot + to], color, FAINT);
     }
     let end = start.rotated_around(axis, shown_radians);
-    painter.thick_line(gizmo.pivot, gizmo.pivot + start, GUIDE_WIDTH, HIGHLIGHT_COLOR, SQUARE_CLEARNESS);
-    painter.thick_line(gizmo.pivot, gizmo.pivot + end, GUIDE_WIDTH, HIGHLIGHT_COLOR, SOLID);
+    painter.thick_line(gizmo.pivot, gizmo.pivot + start, GUIDE_WIDTH, color, SQUARE_CLEARNESS);
+    painter.thick_line(gizmo.pivot, gizmo.pivot + end, GUIDE_WIDTH, color, SOLID);
 }
 
 // ----- Small geometry helpers -----
@@ -702,10 +729,10 @@ fn round_to(value: f32, step: f32) -> f32 {
 }
 
 /// Rounds a movement along each of the gizmo's axes.
-fn snap_movement(movement: Vec3, axes: &[Vec3; 3]) -> Vec3 {
+fn snap_movement(movement: Vec3, axes: &[Vec3; 3], distance: f32) -> Vec3 {
     let mut snapped = vec3(0.0, 0.0, 0.0);
     for axis in axes {
-        snapped = snapped + *axis * round_to(movement.dot(*axis), SNAP_DISTANCE);
+        snapped = snapped + *axis * round_to(movement.dot(*axis), distance);
     }
     snapped
 }

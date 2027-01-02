@@ -25,6 +25,9 @@ $OutputFolder = Join-Path $ProjectFolder "build"
 $WebOutput = Join-Path $OutputFolder "web"
 $WindowsOutput = Join-Path $OutputFolder "windows"
 $WebTarget = "wasm32-unknown-unknown"
+# The baozi crate asks for Rust 1.97, but it also builds and passes the tests with
+# 1.94. This flag can go once everyone has 1.97 or newer.
+$AnyRust = "--ignore-rust-version"
 
 function Stop-With([string]$Message) {
     Write-Host "Error: $Message" -ForegroundColor Red
@@ -73,11 +76,18 @@ function Assert-CppTools {
     }
 }
 
+# Assimp, which reads the less common 3D formats, is built with CMake.
+function Assert-CMake {
+    if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+        Stop-With "CMake is not installed. Run: winget install Kitware.CMake, then open a new PowerShell window."
+    }
+}
+
 function Build-Web {
     Assert-Rust
     Assert-WebTarget
     Write-Host "Building the web app..."
-    cargo build --release --lib --target $WebTarget --manifest-path $EngineSettings
+    cargo build --profile web --lib $AnyRust --target $WebTarget --manifest-path $EngineSettings
     Assert-Worked "Building the engine for the web"
 
     if (Test-Path $WebOutput) {
@@ -87,15 +97,16 @@ function Build-Web {
     Copy-Item (Join-Path $ProjectFolder "web\*") $WebOutput -Recurse
     Copy-Item (Join-Path $ProjectFolder "sample\drake-head.ember") $WebOutput
     Copy-Item (Join-Path $ProjectFolder "shared\shortcuts.json") $WebOutput
-    Copy-Item (Join-Path $EngineFolder "target\$WebTarget\release\ember_engine.wasm") $WebOutput
+    Copy-Item (Join-Path $EngineFolder "target\$WebTarget\web\ember_engine.wasm") $WebOutput
     Write-Host "Built $WebOutput"
 }
 
 function Build-Engine {
     Assert-Rust
     Assert-CppTools
+    Assert-CMake
     Write-Host "Building the engine for Windows..."
-    cargo build --release --lib --manifest-path $EngineSettings
+    cargo build --release --lib $AnyRust --manifest-path $EngineSettings
     Assert-Worked "Building the engine for Windows"
 
     New-Item $WindowsOutput -ItemType Directory -Force | Out-Null
@@ -106,15 +117,17 @@ function Build-Engine {
 function Test-Engine {
     Assert-Rust
     Assert-CppTools
-    cargo test --release --manifest-path $EngineSettings
+    Assert-CMake
+    cargo test --release $AnyRust --manifest-path $EngineSettings
     Assert-Worked "Testing the engine"
 }
 
 function Start-WebApp {
     Assert-Rust
     Assert-CppTools
+    Assert-CMake
     Build-Web
-    cargo run --release --example serve_web --manifest-path $EngineSettings
+    cargo run --release --example serve_web $AnyRust --manifest-path $EngineSettings
     Assert-Worked "Starting the web app"
 }
 

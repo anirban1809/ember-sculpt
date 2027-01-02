@@ -19,6 +19,9 @@ struct DrawingSettings {
     float4x4 viewMatrix;
     float4 eye;
     float4 fixedColor;
+    float4 backgroundBright;
+    float4 backgroundMiddle;
+    float4 backgroundDark;
     int shading;
     int showsChecker;
     int isFlat;
@@ -94,6 +97,8 @@ fragment float4 colorSurface(SurfacePoint point [[stage_in]],
         polished += reflected * mix(float3(point.shine * 0.10 + edge * 0.18), color * 1.7 + edge * 0.35, metal);
         result = polished;
     }
+    // A little brighter and cooler, to stand out from the grey background.
+    result *= float3(1.10, 1.12, 1.15);
     // Keeps very bright places from turning into flat white.
     result = result / (1.0 + result * 0.35);
     return float4(pow(result, float3(1.0 / 2.2)), 1.0);
@@ -132,13 +137,34 @@ fragment float4 colorLine(LinePoint point [[stage_in]],
     return float4(point.color, fade * (1.0 - point.clearness));
 }
 
-// One triangle big enough to cover the whole view, for the background colour.
-vertex float4 placeBackground(uint index [[vertex_id]]) {
+struct BackgroundPoint {
+    float4 screenPosition [[position]];
+    // From 0 to 1, starting at the bottom left of the view.
+    float2 place;
+};
+
+// One triangle big enough to cover the whole view, for the background.
+vertex BackgroundPoint placeBackground(uint index [[vertex_id]]) {
     float2 corners[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };
-    return float4(corners[index], 0.0, 1.0);
+    BackgroundPoint result;
+    result.screenPosition = float4(corners[index], 0.0, 1.0);
+    result.place = corners[index] * 0.5 + 0.5;
+    return result;
 }
 
-fragment float4 colorBackground(constant DrawingSettings &settings [[buffer(1)]]) {
-    return settings.fixedColor;
+fragment float4 colorBackground(BackgroundPoint point [[stage_in]],
+                                constant DrawingSettings &settings [[buffer(1)]]) {
+    if (settings.usesFixedColor != 0) {
+        return settings.fixedColor;
+    }
+    // Brightest behind the model, and darker toward the edges of the view.
+    float3 bright = settings.backgroundBright.rgb;
+    float3 middle = settings.backgroundMiddle.rgb;
+    float3 dark = settings.backgroundDark.rgb;
+    const float middleDistance = 0.52;
+    float fromCenter = length((point.place - float2(0.48, 0.58)) / float2(0.70, 0.75));
+    float3 color = mix(bright, middle, clamp(fromCenter / middleDistance, 0.0, 1.0));
+    color = mix(color, dark, clamp((fromCenter - middleDistance) / (1.0 - middleDistance), 0.0, 1.0));
+    return float4(color, 1.0);
 }
 """

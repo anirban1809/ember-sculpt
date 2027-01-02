@@ -46,8 +46,10 @@ export function readLastDocumentName() {
   return localStorage.getItem(LAST_DOCUMENT_KEY);
 }
 
-export function download(fileName, text) {
-  const address = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+// `contents` is text or bytes.
+export function download(fileName, contents) {
+  const type = typeof contents === "string" ? "text/plain" : "application/octet-stream";
+  const address = URL.createObjectURL(new Blob([contents], { type: type }));
   const link = document.createElement("a");
   link.href = address;
   link.download = fileName;
@@ -55,16 +57,33 @@ export function download(fileName, text) {
   URL.revokeObjectURL(address);
 }
 
-// Asks for a file. Calls `useFile` with its name and text if one was chosen.
-export function pickFile(ending, useFile) {
+function openPicker(endings, canPickSeveral, useFiles) {
   const picker = document.getElementById("file-picker");
-  picker.accept = ending;
+  picker.accept = endings;
+  picker.multiple = canPickSeveral;
   picker.value = "";
-  picker.onchange = async () => {
-    const file = picker.files[0];
-    if (file !== undefined) {
-      useFile(file.name, await file.text());
+  picker.onchange = () => {
+    if (picker.files.length > 0) {
+      useFiles(Array.from(picker.files));
     }
   };
   picker.click();
+}
+
+// Asks for a file. Calls `useFile` with its name and text if one was chosen.
+export function pickFile(endings, useFile) {
+  openPicker(endings, false, async ([file]) => useFile(file.name, await file.text()));
+}
+
+// Asks for one or more files. Calls `useFiles` with a list of { name, bytes }.
+export function pickFiles(endings, useFiles) {
+  openPicker(endings, true, async (files) => useFiles(await readFiles(files)));
+}
+
+// Turns the browser's own file objects into a list of { name, bytes }.
+export function readFiles(files) {
+  const readings = files.map(async (file) => {
+    return { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+  });
+  return Promise.all(readings);
 }

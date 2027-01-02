@@ -12,6 +12,7 @@
 
 use crate::app::{App, Side};
 use crate::commands;
+use crate::exchange;
 use crate::files;
 use crate::state;
 
@@ -27,9 +28,6 @@ const LIST_SEAMS: u32 = 4;
 /// The coloured lines from `ember_build_floor`, `ember_build_uv_frame` or
 /// `ember_build_brush_circle`, or the triangles from `ember_build_gizmo`.
 const LIST_LINE_POINTS: u32 = 5;
-
-/// The file formats for `ember_open` and `ember_write`.
-const FORMAT_OBJ: u32 = 1;
 
 // ----- Starting up and memory -----
 
@@ -88,18 +86,15 @@ pub unsafe extern "C" fn ember_run(app: *mut App, text: *const u8, length: usize
     report(app, outcome)
 }
 
-/// Opens a file, or adds its parts to the open document.
+/// Opens an Ember Model document, or adds its parts to the open one.
 #[no_mangle]
-pub unsafe extern "C" fn ember_open(app: *mut App, text: *const u8, length: usize, format: u32, is_append: bool) -> i32 {
+pub unsafe extern "C" fn ember_open(app: *mut App, text: *const u8, length: usize, is_append: bool) -> i32 {
     let app = &mut *app;
     app.message.clear();
-    let document = read_text(text, length).and_then(|text| match format {
-        FORMAT_OBJ => files::read_obj(&text, "Imported"),
-        _ => files::read_ember(&text),
-    });
+    let document = read_text(text, length).and_then(|text| files::read_ember(&text));
     let outcome = document.map(|document| {
         if is_append {
-            app.append(document);
+            app.append(document, "Append");
         } else {
             app.open(document);
         }
@@ -109,13 +104,127 @@ pub unsafe extern "C" fn ember_open(app: *mut App, text: *const u8, length: usiz
 
 /// Writes the document as text. Returns the length. Read it with `ember_text`.
 #[no_mangle]
-pub unsafe extern "C" fn ember_write(app: *mut App, format: u32) -> usize {
+pub unsafe extern "C" fn ember_write(app: *mut App) -> usize {
     let app = &mut *app;
-    app.text = match format {
-        FORMAT_OBJ => files::write_obj(&app.document),
-        _ => files::write_ember(&app.document),
-    };
+    app.text = files::write_ember(&app.document);
     app.text.len()
+}
+
+/// Lists the formats that can be imported and exported here, as JSON.
+/// Returns the length. Read it with `ember_text`.
+#[no_mangle]
+pub unsafe extern "C" fn ember_describe_formats(app: *mut App) -> usize {
+    let app = &mut *app;
+    app.text = state::describe_formats();
+    app.text.len()
+}
+
+/// Imports a model from the disk and adds its parts to the document. `reader` is
+/// the path of a program that passes its `--read-model` argument on to
+/// `ember_read_model`. It can be empty, but then a bad file can crash this program.
+#[cfg(not(target_family = "wasm"))]
+#[no_mangle]
+pub unsafe extern "C" fn ember_import_path(
+    app: *mut App,
+    path: *const u8,
+    length: usize,
+    reader: *const u8,
+    reader_length: usize,
+) -> i32 {
+    let app = &mut *app;
+    app.message.clear();
+    let imported = read_text(path, length).and_then(|path| {
+        let reader = read_text(reader, reader_length)?;
+        let reader_program = if reader.is_empty() { None } else { Some(reader.as_str()) };
+        exchange::import_path(&path, reader_program)
+    });
+    let outcome = imported.map(|imported| app.add_imported(imported));
+    report(app, outcome)
+}
+
+/// Reads a model and prints it, for another copy of this program that is waiting
+/// for it. Returns the number that this program must end with.
+#[cfg(not(target_family = "wasm"))]
+#[no_mangle]
+pub unsafe extern "C" fn ember_read_model(path: *const u8, length: usize) -> i32 {
+    match read_text(path, length) {
+        Ok(path) => exchange::separate_reader::answer(&path),
+        Err(_) => 1,
+    }
+}
+
+/// Hands over a file for `ember_import_given`. A web page can't read the disk, so
+/// it must pass the model and every file that the model needs.
+#[no_mangle]
+pub unsafe extern "C" fn ember_give_file(
+    app: *mut App,
+    name: *const u8,
+    name_length: usize,
+    bytes: *const u8,
+    length: usize,
+) -> i32 {
+    let app = &mut *app;
+    let bytes = std::slice::from_raw_parts(bytes, length).to_vec();
+    let outcome = read_text(name, name_length).map(|name| app.given_files.push(exchange::GivenFile { name, bytes }));
+    report(app, outcome)
+}
+
+/// Imports every model among the files from `ember_give_file`, and then forgets
+/// the files.
+#[no_mangle]
+pub unsafe extern "C" fn ember_import_given(app: *mut App) -> i32 {
+    let app = &mut *app;
+    app.message.clear();
+    let given_files = std::mem::take(&mut app.given_files);
+    let outcome = exchange::import_given(&given_files).map(|imported| app.add_imported(imported));
+    report(app, outcome)
+}
+
+/// Exports the model. The request has the ending of the format on its first line,
+/// such as "fbx", and the file's name without its ending on the second. Each line
+/// after that is a choice, such as "unit mm". `ember_describe_formats` lists them.
+///
+/// This can make several files. Read them with the functions below. The first is
+/// the model, and the others must be saved beside it.
+#[no_mangle]
+pub unsafe extern "C" fn ember_export(app: *mut App, request: *const u8, length: usize) -> i32 {
+    let app = &mut *app;
+    app.message.clear();
+    app.exported.clear();
+    let outcome = read_text(request, length).and_then(|request| {
+        let mut lines = request.splitn(3, '\n');
+        let ending = lines.next().unwrap_or("");
+        let name = lines.next().unwrap_or("");
+        let options = lines.next().unwrap_or("");
+        app.exported = exchange::export(&app.document, ending, name, options)?;
+        Ok(())
+    });
+    report(app, outcome)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ember_exported_count(app: *const App) -> usize {
+    (*app).exported.len()
+}
+
+/// Returns the length of an exported file's name. Read it with `ember_text`.
+#[no_mangle]
+pub unsafe extern "C" fn ember_exported_name(app: *mut App, index: usize) -> usize {
+    let app = &mut *app;
+    app.text = app.exported[index].name.clone();
+    app.text.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ember_exported(app: *const App, index: usize) -> *const u8 {
+    let app = &*app;
+    app.exported[index].bytes.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ember_exported_length(app: *const App, index: usize) -> usize {
+    let app = &*app;
+    app.exported[index].bytes.len()
 }
 
 /// Describes the state as JSON. Returns the length. Read it with `ember_text`.
@@ -123,6 +232,16 @@ pub unsafe extern "C" fn ember_write(app: *mut App, format: u32) -> usize {
 pub unsafe extern "C" fn ember_describe(app: *mut App) -> usize {
     let app = &mut *app;
     app.text = state::describe(app);
+    app.text.len()
+}
+
+/// Describes a gizmo drag as JSON: what it has done, and where the part is now.
+/// Much quicker than `ember_describe`, so it can be used for every picture.
+/// Returns the length, or 0 when nothing is being dragged.
+#[no_mangle]
+pub unsafe extern "C" fn ember_describe_drag(app: *mut App) -> usize {
+    let app = &mut *app;
+    app.text = state::describe_drag(app);
     app.text.len()
 }
 
@@ -169,9 +288,12 @@ pub unsafe extern "C" fn ember_item_is_active(app: *const App, item: usize) -> b
     (*app).item_is_active(item)
 }
 
+/// `known_layout_version` is the layout version this item had when its triangle,
+/// line and seam lists were last read, or 0. Those lists are only filled again if
+/// the version has changed since.
 #[no_mangle]
-pub unsafe extern "C" fn ember_build_item(app: *mut App, item: usize) {
-    (*app).build_item(item);
+pub unsafe extern "C" fn ember_build_item(app: *mut App, item: usize, known_layout_version: u32) {
+    (*app).build_item(item, known_layout_version);
 }
 
 #[no_mangle]
@@ -289,9 +411,10 @@ pub unsafe extern "C" fn ember_pointer_down(app: *mut App, x: f32, y: f32, is_ma
     (*app).pointer_down(x, y, is_main_button, keys);
 }
 
+/// Returns true if the views must be drawn again.
 #[no_mangle]
-pub unsafe extern "C" fn ember_pointer_move(app: *mut App, x: f32, y: f32, keys: u32) {
-    (*app).pointer_move(x, y, keys);
+pub unsafe extern "C" fn ember_pointer_move(app: *mut App, x: f32, y: f32, keys: u32) -> bool {
+    (*app).pointer_move(x, y, keys)
 }
 
 #[no_mangle]
@@ -299,9 +422,10 @@ pub unsafe extern "C" fn ember_pointer_up(app: *mut App) {
     (*app).pointer_up();
 }
 
+/// Returns true if the views must be drawn again.
 #[no_mangle]
-pub unsafe extern "C" fn ember_pointer_leave(app: *mut App) {
-    (*app).clear_hover();
+pub unsafe extern "C" fn ember_pointer_leave(app: *mut App) -> bool {
+    (*app).clear_hover()
 }
 
 #[no_mangle]
@@ -318,6 +442,12 @@ pub unsafe extern "C" fn ember_pan(app: *mut App, x: f32, y: f32) {
 #[no_mangle]
 pub unsafe extern "C" fn ember_zoom(app: *mut App, factor: f32) {
     (*app).camera.zoom(factor);
+}
+
+/// Like `ember_zoom`, but what is under the given point stays under it.
+#[no_mangle]
+pub unsafe extern "C" fn ember_zoom_at(app: *mut App, factor: f32, x: f32, y: f32) {
+    (*app).zoom_at(factor, x, y);
 }
 
 #[no_mangle]
@@ -345,4 +475,10 @@ pub unsafe extern "C" fn ember_uv_pointer_up(app: *mut App) {
 #[no_mangle]
 pub unsafe extern "C" fn ember_uv_zoom(app: *mut App, factor: f32) {
     (*app).uv_zoom(factor);
+}
+
+/// Like `ember_uv_zoom`, but what is under the given point stays under it.
+#[no_mangle]
+pub unsafe extern "C" fn ember_uv_zoom_at(app: *mut App, factor: f32, x: f32, y: f32) {
+    (*app).uv_zoom_at(factor, x, y);
 }

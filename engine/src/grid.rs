@@ -4,6 +4,7 @@
 //! grid either stops a set number of lines from the middle of the scene, or
 //! carries on to the horizon around wherever the camera is looking.
 
+use crate::scene_colors::SceneColors;
 use crate::vector::{vec3, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,10 +120,6 @@ pub struct FloorView {
     pub far: f32,
 }
 
-const FAINT: [f32; 3] = [0.33, 0.335, 0.345];
-const X_AXIS: [f32; 3] = [0.62, 0.24, 0.22];
-const Y_AXIS: [f32; 3] = [0.30, 0.52, 0.26];
-
 /// Each line is cut into pieces so it can fade along its length.
 const MOST_PIECES_PER_LINE: usize = 40;
 /// An infinite grid never has lines closer together than this share of the
@@ -137,18 +134,18 @@ const PIECES_PER_AXIS: usize = 48;
 
 /// The floor lines at `height`, as points for the line drawing program. Each
 /// point carries how see-through it is, so the floor fades out at its edge.
-pub fn floor_lines(grid: &Grid, height: f32, view: &FloorView) -> Vec<f32> {
+pub fn floor_lines(grid: &Grid, height: f32, view: &FloorView, colors: &SceneColors) -> Vec<f32> {
     let mut points = Vec::new();
     if grid.is_infinite {
-        add_infinite_lines(grid, height, view, &mut points);
+        add_infinite_lines(grid, height, view, colors, &mut points);
     } else {
-        add_finite_lines(grid, height, &mut points);
+        add_finite_lines(grid, height, colors, &mut points);
     }
     points
 }
 
 /// A square of lines around the middle of the scene, with a red X line and a green Y line.
-fn add_finite_lines(grid: &Grid, height: f32, points: &mut Vec<f32>) {
+fn add_finite_lines(grid: &Grid, height: f32, colors: &SceneColors, points: &mut Vec<f32>) {
     let step = grid.step();
     let count = grid.lines_each_side as i32;
     let reach = count as f32 * step;
@@ -156,7 +153,7 @@ fn add_finite_lines(grid: &Grid, height: f32, points: &mut Vec<f32>) {
     let clearness = |place: Vec3| smoothstep(0.3, 1.0, place.x.hypot(place.y) / reach);
     for line in -count..=count {
         let offset = line as f32 * step;
-        let (along_y, along_x) = if line == 0 { (Y_AXIS, X_AXIS) } else { (FAINT, FAINT) };
+        let (along_y, along_x) = if line == 0 { (colors.grid_y_axis, colors.grid_x_axis) } else { (colors.grid, colors.grid) };
         let from = vec3(offset, -reach, height);
         add_fading_line(points, from, vec3(offset, reach, height), pieces, along_y, &clearness);
         let from = vec3(-reach, offset, height);
@@ -165,7 +162,7 @@ fn add_finite_lines(grid: &Grid, height: f32, points: &mut Vec<f32>) {
 }
 
 /// Lines out to the horizon around the point the camera looks at.
-fn add_infinite_lines(grid: &Grid, height: f32, view: &FloorView, points: &mut Vec<f32>) {
+fn add_infinite_lines(grid: &Grid, height: f32, view: &FloorView, colors: &SceneColors, points: &mut Vec<f32>) {
     let reach = view.far;
     let middle = vec3(view.target.x, view.target.y, height);
     let fade_with_distance = |place: Vec3| smoothstep(0.3, 1.0, (place - view.eye).length() / reach);
@@ -200,7 +197,7 @@ fn add_infinite_lines(grid: &Grid, height: f32, view: &FloorView, points: &mut V
                 } else {
                     (vec3(middle.x - half, offset, height), vec3(middle.x + half, offset, height))
                 };
-                add_fading_line(points, from, to, PIECES_PER_RING_LINE, FAINT, &clearness);
+                add_fading_line(points, from, to, PIECES_PER_RING_LINE, colors.grid, &clearness);
             }
         }
         if is_last {
@@ -213,12 +210,12 @@ fn add_infinite_lines(grid: &Grid, height: f32, view: &FloorView, points: &mut V
     if middle.x.abs() < reach {
         let half = (reach * reach - middle.x * middle.x).sqrt();
         let from = vec3(0.0, middle.y - half, height);
-        add_fading_line(points, from, vec3(0.0, middle.y + half, height), PIECES_PER_AXIS, Y_AXIS, &fade_with_distance);
+        add_fading_line(points, from, vec3(0.0, middle.y + half, height), PIECES_PER_AXIS, colors.grid_y_axis, &fade_with_distance);
     }
     if middle.y.abs() < reach {
         let half = (reach * reach - middle.y * middle.y).sqrt();
         let from = vec3(middle.x - half, 0.0, height);
-        add_fading_line(points, from, vec3(middle.x + half, 0.0, height), PIECES_PER_AXIS, X_AXIS, &fade_with_distance);
+        add_fading_line(points, from, vec3(middle.x + half, 0.0, height), PIECES_PER_AXIS, colors.grid_x_axis, &fade_with_distance);
     }
 }
 

@@ -185,6 +185,21 @@ impl Placement {
         }
     }
 
+    /// The placement as the four columns of a matrix, the way most 3D files store it.
+    pub fn matrix_columns(&self) -> [[f32; 4]; 4] {
+        let [x, y, z] = self.axes();
+        let x = x * self.scale.x;
+        let y = y * self.scale.y;
+        let z = z * self.scale.z;
+        let position = self.position;
+        [
+            [x.x, x.y, x.z, 0.0],
+            [y.x, y.y, y.z, 0.0],
+            [z.x, z.y, z.z, 0.0],
+            [position.x, position.y, position.z, 1.0],
+        ]
+    }
+
     pub fn average_scale(&self) -> f32 {
         (self.scale.x.abs() + self.scale.y.abs() + self.scale.z.abs()) / 3.0
     }

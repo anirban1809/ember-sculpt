@@ -5,14 +5,39 @@ import { LISTS, SIDES } from "./engine.js";
 
 const NUMBERS_PER_POINT = 12;
 const BYTES_PER_NUMBER = 4;
-const BACKGROUND = [0.262, 0.266, 0.277];
-const UV_BACKGROUND = [0.125, 0.129, 0.137];
-// Light sky blue (#87CEFA), for whatever is selected.
-const SELECTION_COLOR = [0.53, 0.81, 0.98];
-// The selected part gets a light wash, so its own colours still show.
-const SELECTED_PART_COLOR = [...SELECTION_COLOR, 0.25];
-const SELECTED_FACES_COLOR = [...SELECTION_COLOR, 0.55];
-const SELECTED_ISLAND_COLOR = [...SELECTION_COLOR, 0.45];
+
+// The colours around and on the model in each theme. The Mac app has the same
+// ones in SceneColors.swift. Colours with a fourth number are see-through.
+const SCENE_COLORS = {
+  dark: {
+    // The main view is brightest behind the model and darkest in its corners.
+    backgroundBright: [0.435, 0.455, 0.486],
+    backgroundMiddle: [0.282, 0.298, 0.325],
+    backgroundDark: [0.184, 0.196, 0.216],
+    // The side views sit in the right panel, so they have the panel's colour.
+    sideViewBackground: [0.133, 0.141, 0.157],
+    uvBackground: [0.086, 0.094, 0.106],
+    // The app's blue. A selected part gets a light wash, so its own colours
+    // still show.
+    selectedPart: [0.30, 0.62, 1.00, 0.25],
+    selectedFaces: [0.30, 0.62, 1.00, 0.55],
+    selectedIsland: [0.30, 0.62, 1.00, 0.45],
+    wireShading: [0.75, 0.80, 0.86, 0.7],
+    uvSeams: [0.88, 0.93, 0.98, 0.9],
+  },
+  light: {
+    backgroundBright: [0.965, 0.970, 0.978],
+    backgroundMiddle: [0.885, 0.895, 0.910],
+    backgroundDark: [0.800, 0.815, 0.838],
+    sideViewBackground: [0.925, 0.933, 0.945],
+    uvBackground: [0.980, 0.984, 0.990],
+    selectedPart: [0.10, 0.42, 0.90, 0.30],
+    selectedFaces: [0.10, 0.42, 0.90, 0.55],
+    selectedIsland: [0.10, 0.42, 0.90, 0.50],
+    wireShading: [0.20, 0.24, 0.30, 0.7],
+    uvSeams: [0.12, 0.15, 0.20, 0.9],
+  },
+};
 
 export const SHADING = { wire: 0, solid: 1, clay: 2, lit: 3 };
 
@@ -93,9 +118,37 @@ void main() {
     polished += reflected * mix(vec3(surfaceShine * 0.10 + edge * 0.18), color * 1.7 + edge * 0.35, metal);
     result = polished;
   }
+  // A little brighter and cooler, to stand out from the grey background.
+  result *= vec3(1.10, 1.12, 1.15);
   // Keeps very bright places from turning into flat white.
   result = result / (1.0 + result * 0.35);
   finalColor = vec4(pow(result, vec3(1.0 / 2.2)), 1.0);
+}`;
+
+// One triangle big enough to cover the whole view, for the background.
+const BACKGROUND_POINT_PROGRAM = `#version 300 es
+out vec2 place;
+void main() {
+  vec2 corners[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+  vec2 corner = corners[gl_VertexID];
+  place = corner * 0.5 + 0.5;
+  gl_Position = vec4(corner, 0.0, 1.0);
+}`;
+
+// Brightest behind the model, and darker toward the edges of the view.
+const BACKGROUND_COLOR_PROGRAM = `#version 300 es
+precision highp float;
+in vec2 place;
+uniform vec3 bright;
+uniform vec3 middle;
+uniform vec3 dark;
+out vec4 finalColor;
+void main() {
+  const float MIDDLE_DISTANCE = 0.52;
+  float fromCenter = length((place - vec2(0.48, 0.58)) / vec2(0.70, 0.75));
+  vec3 color = mix(bright, middle, clamp(fromCenter / MIDDLE_DISTANCE, 0.0, 1.0));
+  color = mix(color, dark, clamp((fromCenter - MIDDLE_DISTANCE) / (1.0 - MIDDLE_DISTANCE), 0.0, 1.0));
+  finalColor = vec4(color, 1.0);
 }`;
 
 const LINE_POINT_PROGRAM = `#version 300 es
@@ -143,6 +196,10 @@ export class Renderer {
     }
     this.surfaceProgram = this.makeProgram(SURFACE_POINT_PROGRAM, SURFACE_COLOR_PROGRAM);
     this.lineProgram = this.makeProgram(LINE_POINT_PROGRAM, LINE_COLOR_PROGRAM);
+    this.backgroundProgram = this.makeProgram(BACKGROUND_POINT_PROGRAM, BACKGROUND_COLOR_PROGRAM);
+    this.emptyLayout = this.gl.createVertexArray();
+    // Describes what the side views showed last time.
+    this.sideViewContents = "";
     this.storedItems = new Map();
     this.uvItem = this.makeStoredItem();
     this.floorItem = this.makeStoredItem();
@@ -183,7 +240,8 @@ export class Renderer {
     const gl = this.gl;
     const item = {
       version: -1,
-      layoutVersion: -1,
+      // The engine never uses 0, so it means nothing is stored yet.
+      layoutVersion: 0,
       layout: gl.createVertexArray(),
       points: gl.createBuffer(),
       pointCount: 0,
@@ -241,7 +299,7 @@ export class Renderer {
       if (item.side === SIDES.hidden || stored.version === item.version) {
         continue;
       }
-      const layoutVersion = this.engine.buildItem(item.index);
+      const layoutVersion = this.engine.buildItem(item.index, stored.layoutVersion);
       this.storePoints(stored, LISTS.points);
       this.storeIndexes(stored, ["highlight"]);
       if (stored.layoutVersion !== layoutVersion) {
@@ -268,7 +326,8 @@ export class Renderer {
   }
 
   // Draws every region. Region places are in CSS pixels from the top left.
-  draw(regions, options) {
+  // `sideViews` are { view, canvas } pairs that are drawn into their own canvas.
+  draw(regions, sideViews, options) {
     const gl = this.gl;
     const pixelsPerPoint = window.devicePixelRatio;
     const width = Math.round(this.canvas.clientWidth * pixelsPerPoint);
@@ -289,7 +348,10 @@ export class Renderer {
 
     gl.enable(gl.SCISSOR_TEST);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // The last two keep the picture itself solid where see-through things are
+    // drawn. Otherwise the page behind the canvas would shine through.
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    this.drawSideViews(sideViews, items, options);
     for (const region of regions) {
       const box = {
         x: Math.round(region.x * pixelsPerPoint),
@@ -307,6 +369,56 @@ export class Renderer {
     gl.disable(gl.SCISSOR_TEST);
   }
 
+  // The side views are drawn into a corner of the main canvas first, and copied
+  // from there. That way they can use what is already on the graphics card.
+  drawSideViews(sideViews, items, options) {
+    // Turning the main view doesn't change them, so most of the time there is
+    // nothing to do.
+    const contents = this.describeSideViews(sideViews, items, options);
+    if (contents === this.sideViewContents) {
+      return;
+    }
+    this.sideViewContents = contents;
+    for (const { view, canvas } of sideViews) {
+      const width = Math.min(Math.round(canvas.clientWidth * window.devicePixelRatio), this.canvas.width);
+      const height = Math.min(Math.round(canvas.clientHeight * window.devicePixelRatio), this.canvas.height);
+      if (width === 0 || height === 0) {
+        continue;
+      }
+      this.drawSceneRegion({ x: 0, y: 0, width: width, height: height }, view, items, options);
+      // Changing the size also clears the old picture.
+      canvas.width = width;
+      canvas.height = height;
+      const top = this.canvas.height - height;
+      canvas.getContext("2d").drawImage(this.canvas, 0, top, width, height, 0, 0, width, height);
+    }
+  }
+
+  // Text that changes whenever the side views would look different.
+  describeSideViews(sideViews, items, options) {
+    const sizes = sideViews.map(({ canvas }) => `${canvas.clientWidth}x${canvas.clientHeight}`);
+    const versions = items.map((item) => `${item.id}:${item.version}:${item.side}:${item.isActive}`);
+    return JSON.stringify([window.devicePixelRatio, sizes, versions, options]);
+  }
+
+  // Call this when the side views get new canvases, which start out empty.
+  forgetSideViews() {
+    this.sideViewContents = "";
+  }
+
+  drawBackground(colors) {
+    const gl = this.gl;
+    const uniforms = this.backgroundProgram.uniforms;
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.backgroundProgram.program);
+    gl.uniform3fv(uniforms.bright, colors.backgroundBright);
+    gl.uniform3fv(uniforms.middle, colors.backgroundMiddle);
+    gl.uniform3fv(uniforms.dark, colors.backgroundDark);
+    gl.bindVertexArray(this.emptyLayout);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
   startRegion(box, background) {
     const gl = this.gl;
     gl.viewport(box.x, box.y, box.width, box.height);
@@ -318,7 +430,11 @@ export class Renderer {
   drawSceneRegion(box, view, items, options) {
     const gl = this.gl;
     const isMainView = view === 0;
-    this.startRegion(box, BACKGROUND);
+    const colors = SCENE_COLORS[options.theme];
+    this.startRegion(box, colors.sideViewBackground);
+    if (isMainView) {
+      this.drawBackground(colors);
+    }
     const matrix = this.engine.readViewMatrix(view, box.width / box.height);
     const eye = this.engine.readViewEye(view);
     gl.enable(gl.DEPTH_TEST);
@@ -346,17 +462,17 @@ export class Renderer {
       const showsWires = options.shading === SHADING.wire || (options.showsWires && item.isActive);
       if (showsWires) {
         const strength = isMainView ? 0.55 : 0.28;
-        const color = options.shading === SHADING.wire ? [0.75, 0.80, 0.86, 0.7] : [0.03, 0.03, 0.04, strength];
+        const color = options.shading === SHADING.wire ? colors.wireShading : [0.03, 0.03, 0.04, strength];
         this.drawIndexed(stored, "lines", matrix, color);
       }
       if (options.showsSeams && item.isActive) {
         this.drawIndexed(stored, "seams", matrix, [0.95, 0.36, 0.32, 1]);
       }
       if (stored.indexCounts.highlight > 0) {
-        this.drawIndexed(stored, "highlight", matrix, SELECTED_FACES_COLOR);
-      } else if (item.index === options.selectedPart) {
-        // Selected faces already show which part is selected.
-        this.drawIndexed(stored, "triangles", matrix, SELECTED_PART_COLOR);
+        this.drawIndexed(stored, "highlight", matrix, colors.selectedFaces);
+      } else if (options.selectedParts.includes(item.index)) {
+        // Selected faces already show which part they belong to.
+        this.drawIndexed(stored, "triangles", matrix, colors.selectedPart);
       }
     }
     this.limitToSide(box, SIDES.both, options.splitShare);
@@ -384,7 +500,8 @@ export class Renderer {
 
   drawUvRegion(box, options) {
     const gl = this.gl;
-    this.startRegion(box, UV_BACKGROUND);
+    const colors = SCENE_COLORS[options.theme];
+    this.startRegion(box, colors.uvBackground);
     gl.disable(gl.DEPTH_TEST);
     if (this.uvItem.version !== options.changeCount) {
       this.engine.buildUv();
@@ -401,9 +518,9 @@ export class Renderer {
       showsChecker: options.showsUvChecker,
       isFlat: true,
     });
-    this.drawIndexed(this.uvItem, "highlight", matrix, SELECTED_ISLAND_COLOR);
+    this.drawIndexed(this.uvItem, "highlight", matrix, colors.selectedIsland);
     this.drawIndexed(this.uvItem, "lines", matrix, [0.05, 0.07, 0.10, 0.45]);
-    this.drawIndexed(this.uvItem, "seams", matrix, [0.88, 0.93, 0.98, 0.9]);
+    this.drawIndexed(this.uvItem, "seams", matrix, colors.uvSeams);
   }
 
   drawSurface(stored, matrix, eye, options) {

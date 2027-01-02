@@ -35,7 +35,8 @@ let onChange = () => {};
 export async function loadShortcuts(tellAboutChange) {
   const response = await fetch("shortcuts.json");
   const list = await response.json();
-  actions = list.actions;
+  // The browser already makes the page bigger and smaller with its own keys.
+  actions = list.actions.filter((action) => action.isMacOnly !== true);
   reservedKeys = list.reservedInBrowsers;
   onChange = tellAboutChange;
   try {
@@ -141,30 +142,51 @@ export function withShortcut(label, actionId) {
   return text === "" ? label : `${label} (${text})`;
 }
 
-// ----- The window for changing shortcuts -----
+export function resetShortcuts() {
+  changedKeys = {};
+  localStorage.removeItem(STORAGE_KEY);
+  onChange();
+}
 
+// The shortcuts that differ from the normal ones, by action.
+export function readChangedKeys() {
+  return changedKeys;
+}
+
+// Replaces every change with those from a preferences file. Returns how many
+// can't be used. A file from the Mac app can have keys that the browser needs.
+export function useChangedKeys(newKeys) {
+  let leftOutCount = 0;
+  resetShortcuts();
+  for (const action of actions) {
+    const keys = newKeys[action.id];
+    if (keys === undefined) {
+      continue;
+    }
+    if (typeof keys !== "string" || reservedKeys.includes(keys)) {
+      leftOutCount += 1;
+    } else {
+      setKeys(action, keys);
+    }
+  }
+  return leftOutCount;
+}
+
+// ----- The page for changing shortcuts, in the Preferences window -----
+
+// Holds the rows of the page.
+let list = null;
 let recordedAction = null;
 // Set when the chosen keys already belong to another action.
 let clash = null;
 
-export function showShortcutsDialog() {
+export function buildShortcutsPage() {
+  list = element("div");
+  list.id = "shortcuts-list";
   recordedAction = null;
   clash = null;
   drawRows();
-  document.getElementById("shortcuts-dialog").showModal();
-}
-
-export function connectShortcutsDialog() {
-  const dialog = document.getElementById("shortcuts-dialog");
-  document.getElementById("reset-shortcuts").addEventListener("click", () => {
-    changedKeys = {};
-    localStorage.removeItem(STORAGE_KEY);
-    recordedAction = null;
-    clash = null;
-    onChange();
-    drawRows();
-  });
-  dialog.addEventListener("keydown", (event) => {
+  list.addEventListener("keydown", (event) => {
     if (recordedAction === null) {
       return;
     }
@@ -180,6 +202,7 @@ export function connectShortcutsDialog() {
       chooseKeys(recordedAction, keys);
     }
   });
+  return list;
 }
 
 function chooseKeys(action, keys) {
@@ -207,24 +230,23 @@ function chooseKeys(action, keys) {
 }
 
 function drawRows() {
-  const list = document.getElementById("shortcuts-list");
-  const scrollPlace = list.scrollTop;
-  list.replaceChildren();
+  const rows = [];
   let section = "";
   for (const action of actions) {
     if (action.section !== section) {
       section = action.section;
-      list.append(element("h3", "", section));
+      rows.push(element("h3", "", section));
     }
-    list.append(makeRow(action));
+    rows.push(makeRow(action));
     if (clash !== null && clash.action === action) {
-      list.append(makeClashRow());
+      rows.push(makeClashRow());
     }
   }
-  list.scrollTop = scrollPlace;
+  // All at once, so the page doesn't lose its scroll place in between.
+  list.replaceChildren(...rows);
   const recordingButton = list.querySelector(".is-recording");
   if (recordingButton !== null) {
-    // Keys must reach this window and not the page behind it.
+    // Keys must reach this list and not the page behind the window.
     recordingButton.focus();
   }
 }
